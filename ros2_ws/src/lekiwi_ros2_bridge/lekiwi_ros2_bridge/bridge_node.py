@@ -38,7 +38,7 @@ class BridgeNode(Node):
             expected_cameras=["front", "wrist"],
             task_config="/home/xiao/Lekiwi/ros2_ws/config/runtime.json",
             allow_tasks=False,
-            task_python="/home/xiao/Lekiwi/.venvs/lekiwi/bin/python",
+            task_python="/home/xiao/miniconda3/envs/lerobot/bin/python",
             task_runner="/home/xiao/Lekiwi/ros2_ws/runtime/task_runner.py",
             task_log_dir="/home/xiao/Lekiwi/logs/tasks",
         )

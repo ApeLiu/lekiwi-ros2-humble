@@ -1,0 +1,34 @@
+{
+  "date": "2026-11-15",
+  "environment_manager": "conda",
+  "environment_name": "lerobot",
+  "python": "/home/xiao/miniconda3/envs/lerobot/bin/python",
+  "python_version": "3.12.15",
+  "torch": "2.11.0+cu128",
+  "numpy": "2.2.6",
+  "gpu": "RTX 5070 Ti",
+  "interactive_conda_activation": "passed",
+  "ros_inherited_gpu_validation": "passed",
+  "act": {
+    "loss": 30.915435791015625,
+    "metrics": {
+      "l1_loss": 0.9779776334762573,
+      "kld_loss": 2.993745803833008
+    },
+    "inference_shape": [
+      2,
+      9
+    ]
+  },
+  "synthetic_video_dataset": {
+    "episodes": 2,
+    "frames": 16
+  },
+  "training": "2 CUDA steps, resume to step 3: passed",
+  "ros_tests": 15,
+  "installed_mock_launch": "passed",
+  "backup": "/home/xiao/Lekiwi-before-conda-20261115-221743.tar.gz",
+  "old_venv_retained_for_rollback": true,
+  "original_python_sources_changed": false,
+  "git_push_performed": false
+}

@@ -10,7 +10,7 @@ def generate_launch_description():
     config = LaunchConfiguration("config")
     host = ExecuteProcess(
         cmd=[
-            "/home/xiao/Lekiwi/.venvs/lekiwi/bin/python",
+            "/home/xiao/miniconda3/envs/lerobot/bin/python",
             "/home/xiao/Lekiwi/ros2_ws/runtime/start_host.py",
             "--config",
             config,

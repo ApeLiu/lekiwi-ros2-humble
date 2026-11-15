@@ -7,9 +7,18 @@
 | 环境 | 路径 | 用途 |
 |---|---|---|
 | ROS2 / Python3.10 | `/home/xiao/Lekiwi/.venvs/ros2` | ROS2 节点、消息、图像和控制仲裁 |
-| LeRobot / Python3.12 | `/home/xiao/Lekiwi/.venvs/lekiwi` | 官方主控、SO101 采集、ACT 训练和推理 |
+| LeRobot / Python3.12（Conda：`lerobot`） | `/home/xiao/miniconda3/envs/lerobot` | 官方主控、SO101 采集、ACT 训练和推理 |
 
-ROS2 环境保留系统 numpy/OpenCV/rclpy 的二进制兼容性，只额外安装 pyzmq。LeRobot 使用独立 PyTorch/CUDA 依赖，不替换系统 Python，不修改现有 Conda 环境。
+ROS2 环境保留系统 numpy/OpenCV/rclpy 的二进制兼容性，只额外安装 pyzmq。LeRobot 使用名为 `lerobot` 的 Conda 环境及独立 PyTorch/CUDA 依赖，不替换系统 Python；原有 base、dora-rs 环境保持原样。
+
+进入 LeRobot 环境：
+
+```bash
+conda activate lerobot
+which python
+```
+
+解释器应为 `/home/xiao/miniconda3/envs/lerobot/bin/python`。退出使用 `conda deactivate`。如果当前非交互式 shell 没有加载 Conda，先执行 `source /home/xiao/miniconda3/etc/profile.d/conda.sh`。ROS2 的 Python3.10 环境独立保留，启动脚本会分别使用正确的解释器。
 
 运行链路：ROS2 节点连接官方主控 `5555/5556`；录制客户端走 `5565/5566`；ACT 客户端走 `5575/5576`。桥接层复制观测，使 ROS2 与当前 LeRobot 任务同时获得图像；控制来源一次只选一个。使用这套封装时不要再直接运行连接 `5555/5556` 的旧 examples 脚本，否则会绕过仲裁并争抢主控观测。
 
@@ -42,7 +51,7 @@ ros2 topic pub --rate 10 /cmd_vel geometry_msgs/msg/Twist \
 
 ## 接真实硬件
 
-编辑 `config/runtime.json`：实际车体/主臂串口、摄像头路径和旋转方向、与标定时相同的 ID、数据目录、任务描述、模型目录。当前这些设备路径只是占位配置。先通过官方 `lerobot-setup-motors` 和 `lerobot-calibrate` 完成电机 ID 设置与机械标定；环境是 `.venvs/lekiwi`。主臂用 `so101_leader`，车体用 `lekiwi`。
+编辑 `config/runtime.json`：实际车体/主臂串口、摄像头路径和旋转方向、与标定时相同的 ID、数据目录、任务描述、模型目录。当前这些设备路径只是占位配置。先通过官方 `lerobot-setup-motors` 和 `lerobot-calibrate` 完成电机 ID 设置与机械标定；环境是 `conda activate lerobot`。主臂用 `so101_leader`，车体用 `lekiwi`。
 
 ```bash
 bash /home/xiao/Lekiwi/ros2_ws/scripts/start.sh real
@@ -96,7 +105,7 @@ bash /home/xiao/Lekiwi/ros2_ws/scripts/train_act.sh
 脚本的默认数据路径应与 `runtime.json` 一致；如更换了路径，修改脚本或用命令行参数覆盖。默认 ACT 视觉骨干首次训练可能下载 ImageNet 权重。恢复示例：
 
 ```bash
-source /home/xiao/Lekiwi/.venvs/lekiwi/bin/activate
+conda activate lerobot
 lerobot-train --config_path=/home/xiao/Lekiwi/outputs/lekiwi_act/checkpoints/last/pretrained_model/train_config.json --resume=true
 ```
 

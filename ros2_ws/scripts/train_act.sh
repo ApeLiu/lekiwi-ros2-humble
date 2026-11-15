@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -e
-source /home/xiao/Lekiwi/.venvs/lekiwi/bin/activate
+source /home/xiao/miniconda3/etc/profile.d/conda.sh
+conda activate lerobot
 cd /home/xiao/Lekiwi
 exec lerobot-train --dataset.repo_id=local/lekiwi_demo \
   --dataset.root=/home/xiao/Lekiwi/data/lekiwi_demo --dataset.video_backend=pyav \

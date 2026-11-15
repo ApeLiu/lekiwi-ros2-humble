@@ -18,7 +18,7 @@ env = dict(
     MKL_NUM_THREADS="2",
 )
 command = [
-    str(Path("/home/xiao/Lekiwi/.venvs/lekiwi/bin/lerobot-train")),
+    str(Path("/home/xiao/miniconda3/envs/lerobot/bin/lerobot-train")),
     "--dataset.repo_id=local/lekiwi_smoke",
     f"--dataset.root={work / 'output/dataset'}",
     "--dataset.video_backend=pyav",
