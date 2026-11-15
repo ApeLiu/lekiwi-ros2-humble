@@ -1,0 +1,22 @@
+{
+  "robot_port": "/dev/ttyACM0",
+  "robot_id": "lekiwi",
+  "leader_port": "/dev/ttyACM1",
+  "leader_id": "so101_leader",
+  "front_camera": "/dev/video0",
+  "wrist_camera": "/dev/video2",
+  "front_rotation": 180,
+  "wrist_rotation": 90,
+  "host_duration_s": 3600,
+  "max_relative_target_degrees": 10.0,
+  "fps": 30,
+  "episodes": 2,
+  "episode_time_s": 30.0,
+  "reset_time_s": 10.0,
+  "task": "请修改为实际演示任务",
+  "dataset_repo_id": "local/lekiwi_demo",
+  "dataset_root": "/home/xiao/Lekiwi/data/lekiwi_demo",
+  "policy_path": "",
+  "policy_device": "cuda",
+  "policy_duration_s": 60
+}

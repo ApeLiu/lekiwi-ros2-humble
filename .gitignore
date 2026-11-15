@@ -1,0 +1,23 @@
+# Local Python environments (kept for running, never uploaded)
+.venvs/
+.venv/
+venv/
+# Generated ROS build/install files
+**/build/
+**/install/
+**/log/
+# Runtime logs, datasets and training outputs
+logs/
+data/
+outputs/
+**/verification/output/
+**/*-cache/
+# Python/generated packaging metadata
+**/__pycache__/
+*.py[cod]
+**/.pytest_cache/
+**/*.egg-info/
+# Local credentials and editor/OS files
+.env
+.env.*
+.DS_Store

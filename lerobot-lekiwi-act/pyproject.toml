@@ -1,0 +1,144 @@
+# Copyright 2024 The HuggingFace Inc. team. All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+[build-system]
+requires = ["setuptools"]
+build-backend = "setuptools.build_meta"
+
+[project.urls]
+homepage = "https://huggingface.co/lerobot"
+documentation = "https://huggingface.co/docs/lerobot/index"
+source = "https://github.com/huggingface/lerobot"
+issues = "https://github.com/huggingface/lerobot/issues"
+discord = "https://discord.gg/s3KuuzsPFb"
+
+[project]
+name = "lerobot"
+version = "0.7.1"
+description = "🤗 LeRobot: State-of-the-art Machine Learning for Real-World Robotics in Pytorch"
+dynamic = ["readme"]
+license = { text = "Apache-2.0" }
+requires-python = ">=3.12"
+authors = [
+    { name = "Rémi Cadène", email = "re.cadene@gmail.com" },
+    { name = "Simon Alibert", email = "alibert.sim@gmail.com" },
+    { name = "Alexander Soare", email = "alexander.soare159@gmail.com" },
+    { name = "Quentin Gallouédec", email = "quentin.gallouedec@ec-lyon.fr" },
+    { name = "Steven Palma", email = "imstevenpmwork@ieee.org" },
+    { name = "Pepijn Kooijmans", email = "pepijnkooijmans@outlook.com"},
+    { name = "Michel Aractingi", email = "michel.aractingi@gmail.com"},
+    { name = "Adil Zouitine", email = "adilzouitinegm@gmail.com" },
+    { name = "Dana Aubakirova", email = "danaaubakirova17@gmail.com"},
+    { name = "Caroline Pascal", email = "caroline8.pascal@gmail.com"},
+    { name = "Martino Russi", email = "nopyeps@gmail.com"},
+    { name = "Thomas Wolf", email = "thomaswolfcontact@gmail.com" },
+]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Education",
+    "Intended Audience :: Science/Research",
+    "License :: OSI Approved :: Apache Software License",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Software Development :: Build Tools",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+keywords = ["lerobot", "huggingface", "robotics",  "machine learning", "artificial intelligence"]
+
+dependencies = [
+    # Core ML
+    "torch>=2.7,<2.16.0",
+    "torchvision>=0.22.0,<0.30.0",
+    "numpy>=2.0.0,<2.3.0", # NOTE: Explicitly listing numpy helps the resolver converge faster. Upper bound imposed by opencv-python-headless.
+    "opencv-python-headless>=4.9.0,<4.14.0",
+    "Pillow>=10.0.0,<14.0.0",
+    "einops>=0.8.0,<0.9.0",
+
+    # Config & Hub
+    "draccus>=0.11.6,<0.12.0",
+    "huggingface-hub>=1.31.0,<3.0.0",
+    "filelock>=4.2.1,<5.0.0",
+    "fsspec>=2023.5.0,<2027.0.0",
+    "requests>=2.32.0,<3.0.0",
+
+    # Environments
+    # NOTE: gymnasium is used in lerobot.envs, lerobot.sim and lerobot.env_server (lerobot-train,
+    # lerobot-eval, lerobot-env-server), policies/factory and robots/unitree. Moving it to an optional
+    # extra would require import guards across many tightly-coupled modules. Candidate for a future
+    # refactor to decouple envs from the core.
+    "gymnasium>=1.1.1,<2.0.0",
+
+    # Serialization & checkpointing
+    "safetensors>=0.4.3,<1.0.0",
+
+    # Lightweight utilities
+    "packaging>=24.2,<27.0",
+    "termcolor>=2.4.0,<4.0.0",
+    "tqdm>=4.66.0,<5.0.0",
+
+    # Build tools (required by opencv-python-headless on some platforms)
+    "cmake>=3.29.0.1,<4.2.0",
+    "setuptools>=71.0.0,<85.0.0",
+]
+
+
+[project.optional-dependencies]
+accelerate-dep = ["accelerate>=1.14.0,<2.0.0"]
+av-dep = ["av>=15.0.0,<16.0.0"]
+core_scripts = ["lerobot[dataset]", "lerobot[hardware]", "lerobot[viz]"]
+dataset = ["datasets>=4.8.0,<6.0.0", "pandas>=2.0.0,<3.0.0", "pyarrow>=21.0.0,<30.0.0", "lerobot[av-dep]", "torchcodec>=0.3.0,<0.18.0; (sys_platform == 'linux' and (platform_machine == 'x86_64' or platform_machine == 'AMD64')) or (sys_platform == 'darwin' and platform_machine == 'arm64')", "torchcodec>=0.7.0,<0.18.0; sys_platform == 'win32'", "torchcodec>=0.11.0,<0.18.0; sys_platform == 'linux' and (platform_machine == 'aarch64' or platform_machine == 'arm64')", "jsonlines>=4.0.0,<5.0.0"]
+dataset_viz = ["lerobot[dataset]", "lerobot[viz]"]
+deepdiff-dep = ["deepdiff>=7.0.1,<9.0.0"]
+evaluation = ["lerobot[av-dep]"]
+feetech = ["lerobot[serial-motors]"]
+hardware = ["lerobot[pynput-dep]", "lerobot[pyserial-dep]", "lerobot[deepdiff-dep]"]
+lekiwi = ["lerobot[feetech]", "lerobot[pyzmq-dep]"]
+pynput-dep = ["pynput>=1.7.8,<1.9.0"]
+pyserial-dep = ["pyserial>=3.5,<4.0"]
+pyzmq-dep = ["pyzmq>=26.2.1,<28.0.0"]
+rustypot-dep = ["rustypot>=1.13.1,<2.0.0"]
+serial-motors = ["lerobot[rustypot-dep]", "lerobot[pyserial-dep]"]
+training = ["lerobot[dataset]", "trackio[gpu]>=0.44.0,<1.0.0; sys_platform != 'darwin'", "trackio[apple-gpu]>=0.44.0,<1.0.0; sys_platform == 'darwin'", "lerobot[accelerate-dep]"]
+viz = ["rerun-sdk>=0.24.0,<0.34.0", "foxglove-sdk>=0.25.1,<0.26.0"]
+
+[project.scripts]
+lerobot-calibrate = "lerobot.scripts.lerobot_calibrate:main"
+lerobot-find-cameras = "lerobot.scripts.lerobot_find_cameras:main"
+lerobot-find-port = "lerobot.scripts.lerobot_find_port:main"
+lerobot-record = "lerobot.scripts.lerobot_record:main"
+lerobot-replay = "lerobot.scripts.lerobot_replay:main"
+lerobot-setup-motors = "lerobot.scripts.lerobot_setup_motors:main"
+lerobot-teleoperate = "lerobot.scripts.lerobot_teleoperate:main"
+lerobot-train = "lerobot.scripts.lerobot_train:main"
+lerobot-dataset-viz = "lerobot.scripts.lerobot_dataset_viz:main"
+lerobot-info = "lerobot.scripts.lerobot_info:main"
+lerobot-edit-dataset = "lerobot.scripts.lerobot_edit_dataset:main"
+lerobot-rollout = "lerobot.scripts.lerobot_rollout:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+lerobot = ["sim/integrations/*.json", "configs/recipes/*.yaml"]
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.uv.sources]
+# LeRobot decodes videos on CPU; avoid GPU-only TorchCodec dependencies without changing GPU training.
+torchcodec = [{ index = "pytorch-cpu", marker = "sys_platform == 'linux' and (platform_machine == 'x86_64' or platform_machine == 'AMD64' or platform_machine == 'aarch64' or platform_machine == 'arm64')" }]
+

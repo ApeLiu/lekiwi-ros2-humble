@@ -1,0 +1,16 @@
+{
+  "source_files_verified": 265,
+  "original_source_changed": [],
+  "ros_tests": 15,
+  "act_cuda_train_steps": 2,
+  "resume_step": 3,
+  "gpu": "RTX 5070 Ti",
+  "torch": "2.11.0+cu128",
+  "mock_launch": "passed",
+  "hardware_opened": false,
+  "review_issues_fixed": [
+    "record stop requests exit_early",
+    "Dataset.has_pending_frames API",
+    "retired task exit preserves new control source"
+  ]
+}
