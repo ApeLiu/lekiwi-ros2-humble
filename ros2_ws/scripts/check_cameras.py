@@ -7,6 +7,8 @@
 两件容易误判的事：
 - 画面平均亮度说明不了帧率快慢。亮度是相机自动调过的，对着黑键盘也能调到 150 左右。
 - 测试期间不要挪动相机。各阶段之间画面变了，结果就没法互相比较。
+- 光线刚好够时，同一个画面的帧率会在 20~30 之间跳（2026-11-25 实测 24.1 / 30.0 / 20.0），
+  所以要看加光后是不是稳定的 30 帧，单次的 30 不算数。
 
 帧率不够有三种原因，处理方法完全不同：
 
@@ -161,7 +163,7 @@ def pair_session(paths, sizes, seconds):
                 cap.release()
 
 
-def light_test(name, paths, seconds, good_fps):
+def light_test(name, paths, seconds):
     """两个相机保持同时出图，测 name 这个相机：原画面、降到 320×240、加光后。返回各项的帧/秒。"""
     results = {}
     sizes = dict.fromkeys(paths, FULL)
@@ -174,9 +176,7 @@ def light_test(name, paths, seconds, good_fps):
         results[key] = session.get(name, 0.0)
         others = "，".join(f"{other} {fps:.1f}" for other, fps in session.items() if other != name)
         print(f"    {label}：{results[key]:.1f} 帧/秒" + (f"（另一个相机 {others}）" if others else ""))
-    if results["before"] >= good_fps:
-        print("    这次它没慢下来，不做加光测试。相机不动再跑一次。")
-        return results
+    # 不管这两次测到多少都做加光测试：光线刚好时同一个画面会在 20~30 帧之间跳。
     try:
         input(f"    现在用手机手电筒对着 {name} 相机的镜头照，照好后按回车开始测量（保持照着约 {seconds:g} 秒）...")
     except (EOFError, KeyboardInterrupt):
@@ -190,11 +190,9 @@ def light_test(name, paths, seconds, good_fps):
 
 def judge(results, good_fps):
     """一个相机的光线测试结果 -> 结论。"""
-    before, small, light = (results.get(k, 0.0) for k in ("before", "small", "light"))
-    if before >= good_fps:
-        return "这次没慢下来，没做加光测试"
+    small, light = (results.get(k, 0.0) for k in ("small", "light"))
     if light >= good_fps:
-        return "加光后恢复：画面太暗，相机自己放慢了。给它拍的地方加灯"
+        return "加光后恢复：画面太暗，相机自己放慢了。给它拍的地方加灯，加完重跑确认同时出图是 30 帧"
     if small >= good_fps:
         return "加光没用、降低分辨率后恢复：USB 传输的数据量太大"
     if "light" in results:
@@ -275,7 +273,7 @@ def main() -> int:
         try:
             for name in slow:
                 print(f"\n--- {name} 相机（{paths[name]}，USB 位置 {usb_position(paths[name])}）---")
-                light_results[name] = light_test(name, paths, seconds, good_fps)
+                light_results[name] = light_test(name, paths, seconds)
         except KeyboardInterrupt:
             print("\n阶段 3 被中断。")
 
