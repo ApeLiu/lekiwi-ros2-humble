@@ -1,0 +1,19 @@
+# LeKiwi 设备的固定名字。安装：
+#   bash ros2_ws/scripts/install-udev-rules.sh
+#
+# 系统按插入顺序给设备编号（/dev/ttyACM0、/dev/video2 ...），插拔顺序变了编号就可能互换。
+# 下面的规则给四个设备各起一个固定的名字，配置里只认固定名字。
+
+# 两块总线板（Feetech 舵机控制板，QinHeng USB 转串口）型号完全相同，
+# 但各有唯一的 USB 序列号。按序列号绑定：插在任意 USB 口都认得。
+# 哪块是哪块只取决于贴在它上面的标签和接了哪些舵机，可以随时对调下面两行的序列号。
+#   5C94082806 = 主臂板（接主臂的 6 个舵机，ID 1~6）
+#   5C93151033 = 底盘板（接从臂 6 个 + 轮子 3 个舵机，ID 1~9）
+SUBSYSTEM=="tty", ATTRS{idVendor}=="1a86", ATTRS{idProduct}=="55d3", ATTRS{serial}=="5C94082806", MODE="0666", SYMLINK+="lekiwi_leader"
+SUBSYSTEM=="tty", ATTRS{idVendor}=="1a86", ATTRS{idProduct}=="55d3", ATTRS{serial}=="5C93151033", MODE="0666", SYMLINK+="lekiwi_base"
+
+# 两个相机（Sonix USB 2.0 Camera）型号相同，而且没有序列号，只能按所插的 USB 口绑定。
+# 3-2 是笔记本的一个 USB 口，3-5 是另一个。相机换到别的口后，改这里的端口号再装一次。
+# index 0 是出图的节点（index 1 是元数据节点，不用）。
+SUBSYSTEM=="video4linux", ATTR{index}=="0", KERNELS=="3-2:1.0", ATTRS{idVendor}=="0c45", MODE="0666", SYMLINK+="lekiwi_front"
+SUBSYSTEM=="video4linux", ATTR{index}=="0", KERNELS=="3-5:1.0", ATTRS{idVendor}=="0c45", MODE="0666", SYMLINK+="lekiwi_wrist"

@@ -44,6 +44,25 @@ ros2 topic pub --rate 10 /cmd_vel geometry_msgs/msg/Twist \
 
 编辑 `config/runtime.json`：实际车体/主臂串口、摄像头路径和旋转方向、与标定时相同的 ID、数据目录、任务描述、模型目录，以及 `task_python`（LeRobot 环境的 Python 解释器，桥接层和启动脚本都从这里解析任务环境）。当前串口和摄像头仍是占位配置。先通过官方 `lerobot-setup-motors` 和 `lerobot-calibrate` 完成电机 ID 设置与机械标定；环境是 conda `lekiwi_act`。主臂用 `so101_leader`，车体用 `lekiwi`。
 
+### 固定设备名
+
+串口和相机的编号（`/dev/ttyACM0`、`/dev/video2`）由系统按插入顺序分配，插拔顺序一变就可能互换。`config/udev/99-lekiwi.rules` 给四个设备各起一个固定名字，`runtime.json` 的 `robot_port`、`leader_port`、`front_camera`、`wrist_camera` 填这些名字：
+
+| 固定名字 | 设备 | 怎么认 |
+|---|---|---|
+| `/dev/lekiwi_base` | 底盘板 | USB 序列号，插任意口都认得 |
+| `/dev/lekiwi_leader` | 主臂板 | USB 序列号，插任意口都认得 |
+| `/dev/lekiwi_front` | 前视相机 | 所插的 USB 口，换口要改规则 |
+| `/dev/lekiwi_wrist` | 腕部相机 | 所插的 USB 口，换口要改规则 |
+
+安装一次即可，改了规则文件后重装：
+
+```bash
+bash /home/liushixun/Projects/lekiwi-ros2-humble/ros2_ws/scripts/install-udev-rules.sh
+```
+
+笔记本自带摄像头也会出现在 `/dev/video*` 里，配置里不要使用它。
+
 ```bash
 bash /home/liushixun/Projects/lekiwi-ros2-humble/ros2_ws/scripts/start.sh real
 ```
