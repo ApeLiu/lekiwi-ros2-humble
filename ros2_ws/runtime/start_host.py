@@ -5,6 +5,10 @@ import inspect
 import json
 from pathlib import Path
 
+# connect() waits this long for each camera's first frame. The default of 1 s is too short for
+# the USB cameras: they open fine but time out before the first frame (measured 2026-11-25).
+CAMERA_WARMUP_S = 5
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -33,6 +37,7 @@ def main():
             height=480 if name == "front" else 640,
             fourcc="MJPG",
             rotation=rotations[cfg[name + "_rotation"]],
+            warmup_s=CAMERA_WARMUP_S,
         )
         for name in ("front", "wrist")
     }
