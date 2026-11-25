@@ -19,11 +19,13 @@ ROS2 环境保留系统 numpy/OpenCV/rclpy 的二进制兼容性，只额外安�
 bash /home/liushixun/Projects/lekiwi-ros2-humble/ros2_ws/scripts/start.sh
 ```
 
-不加参数默认 mock。它只启动合成图像/状态主控，使用独立的 `5655/5656` 端口，不导入舵机驱动。任务启动服务默认禁用。
+不加参数默认 mock。它只启动合成图像/状态主控，使用独立的 `5655/5656` 端口，不导入舵机驱动。任务启动服务默认禁用。mock 启动固定在 `ROS_DOMAIN_ID=92`、`ROS_LOCALHOST_ONLY=1`（可用环境变量覆盖），与真实硬件和其他 ROS 工作隔离。
 
-另一个终端：
+另一个终端（先退出 conda 环境并使用相同的域，否则看不到话题）：
 
 ```bash
+conda deactivate
+export ROS_DOMAIN_ID=92 ROS_LOCALHOST_ONLY=1
 source /opt/ros/humble/setup.bash
 source /home/liushixun/Projects/lekiwi-ros2-humble/ros2_ws/install/setup.bash
 ros2 topic list
