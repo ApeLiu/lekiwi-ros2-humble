@@ -5,11 +5,12 @@
 
 用 LeRobot 环境的 Python 运行（conda lekiwi_act）：
 
-    python check_servo_ids.py                 # 检查 /dev/ttyACM0 和 /dev/ttyACM1
-    python check_servo_ids.py /dev/ttyACM1    # 只检查指定的串口
+    python check_servo_ids.py                     # 检查 /dev/lekiwi_base 和 /dev/lekiwi_leader
+    python check_servo_ids.py /dev/lekiwi_base    # 只检查指定的串口（固定名字见 config/udev/99-lekiwi.rules）
 """
 
 import argparse
+import os
 import sys
 from pathlib import Path
 
@@ -17,12 +18,13 @@ from pathlib import Path
 ROBOT_IDS = set(range(1, 10))  # 底盘板：从臂 1~6 + 三个轮子 7/8/9
 LEADER_IDS = set(range(1, 7))  # 主臂板：1~6
 SCAN_IDS = range(1, 21)
+DEFAULT_PORTS = ["/dev/lekiwi_base", "/dev/lekiwi_leader"]
 
 
 def usb_serial(port: str) -> str:
     """串口板自己的序列号（写在板子里，换电脑、换 USB 口都不变）；读不到时返回空串。"""
     try:
-        device = Path(f"/sys/class/tty/{Path(port).name}/device").resolve()
+        device = Path(f"/sys/class/tty/{os.path.basename(os.path.realpath(port))}/device").resolve()
         return (device / "serial").read_text().strip()
     except (OSError, ValueError):
         return ""
@@ -31,7 +33,7 @@ def usb_serial(port: str) -> str:
 def usb_location(port: str) -> str:
     """串口板当前插在哪个 USB 口上，例如 3-8.3（总线 3，经集线器 8，第 3 口）。"""
     try:
-        device = Path(f"/sys/class/tty/{Path(port).name}/device").resolve()
+        device = Path(f"/sys/class/tty/{os.path.basename(os.path.realpath(port))}/device").resolve()
         return device.name
     except (OSError, ValueError):
         return ""
@@ -77,14 +79,15 @@ def describe(found: dict[int, int], other: dict[int, int]) -> str:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("ports", nargs="*", default=["/dev/ttyACM0", "/dev/ttyACM1"], help="要检查的串口")
+    parser.add_argument("ports", nargs="*", default=DEFAULT_PORTS, help="要检查的串口")
     args = parser.parse_args()
 
     results: dict[str, dict[int, int]] = {}
     for port in args.ports:
         print(f"===== {port} =====")
         if not Path(port).exists():
-            print("  串口不存在。运行 lerobot-find-port 看看板子被分到了哪个编号。\n")
+            print("  串口不存在。固定名字没生效时先运行 install-udev-rules.sh；\n"
+                  "  还是不行就用 lerobot-find-port 看看板子被分到了哪个编号。\n")
             continue
         serial, location = usb_serial(port), usb_location(port)
         print(f"  板子序列号：{serial or '读不到'}    当前 USB 位置：{location or '读不到'}")
