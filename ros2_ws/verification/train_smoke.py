@@ -7,6 +7,10 @@ import sys
 from pathlib import Path
 
 work = Path(__file__).parent
+runtime = json.loads((work.parent / "config" / "runtime.json").read_text())
+# The training CLI and the LeRobot source location come from runtime.json.
+train_cli = str(Path(runtime["task_python"]).parent / "lerobot-train")
+source_dir = str(work.parent.parent / "lerobot-lekiwi-act")
 out = work / "output/train"
 env = dict(
     os.environ,
@@ -18,7 +22,7 @@ env = dict(
     MKL_NUM_THREADS="2",
 )
 command = [
-    str(Path("/home/xiao/Lekiwi/.venvs/lekiwi/bin/lerobot-train")),
+    train_cli,
     "--dataset.repo_id=local/lekiwi_smoke",
     f"--dataset.root={work / 'output/dataset'}",
     "--dataset.video_backend=pyav",
@@ -51,7 +55,7 @@ def run(args, name):
     log = work / "output" / (name + ".log")
     with log.open("w") as stream:
         result = subprocess.run(
-            args, cwd="/home/xiao/Lekiwi/lerobot-lekiwi-act", env=env, stdout=stream, stderr=subprocess.STDOUT
+            args, cwd=source_dir, env=env, stdout=stream, stderr=subprocess.STDOUT
         )
     print(f"{name} exit={result.returncode} log={log}", flush=True)
     print("\n".join(log.read_text().splitlines()[-15:]), flush=True)

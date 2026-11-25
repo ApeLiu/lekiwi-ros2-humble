@@ -15,7 +15,8 @@ def main():
     root = Path(__file__).parents[1]
     env = dict(os.environ, ROS_DOMAIN_ID="92")
     os.environ["ROS_DOMAIN_ID"] = "92"
-    log_path = Path("/home/xiao/Lekiwi/logs/mock-launch.log")
+    log_path = Path(__file__).parents[2] / "logs" / "mock-launch.log"
+    log_path.parent.mkdir(parents=True, exist_ok=True)
     log = log_path.open("w")
     process = subprocess.Popen(
         ["bash", str(root / "scripts/start.sh"), "mock"],

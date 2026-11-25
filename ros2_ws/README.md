@@ -1,13 +1,13 @@
 # LeKiwi ROS2 Humble 封装
 
-位置：`/home/xiao/Lekiwi/ros2_ws`。原始源码保留在 `/home/xiao/Lekiwi/lerobot-lekiwi-act`，本工作空间新增 ROS2 接口、Python3.12 任务入口和启动脚本，不改 ACT 算法。
+位置：`/home/liushixun/Projects/lekiwi-ros2-humble/ros2_ws`。原始源码保留在 `/home/liushixun/Projects/lekiwi-ros2-humble/lerobot-lekiwi-act`，本工作空间新增 ROS2 接口、Python3.12 任务入口和启动脚本，不改 ACT 算法。
 
 ## 两个环境如何运行
 
 | 环境 | 路径 | 用途 |
 |---|---|---|
-| ROS2 / Python3.10 | `/home/xiao/Lekiwi/.venvs/ros2` | ROS2 节点、消息、图像和控制仲裁 |
-| LeRobot / Python3.12 | `/home/xiao/Lekiwi/.venvs/lekiwi` | 官方主控、SO101 采集、ACT 训练和推理 |
+| ROS2 / Python3.10 | `/home/liushixun/Projects/lekiwi-ros2-humble/.venvs/ros2` | ROS2 节点、消息、图像和控制仲裁 |
+| LeRobot / Python3.12 | conda 环境 `lekiwi_act`（`~/miniconda3/envs/lekiwi_act`，见 `config/runtime.json` 的 `task_python`） | 官方主控、SO101 采集、ACT 训练和推理 |
 
 ROS2 环境保留系统 numpy/OpenCV/rclpy 的二进制兼容性，只额外安装 pyzmq。LeRobot 使用独立 PyTorch/CUDA 依赖，不替换系统 Python，不修改现有 Conda 环境。
 
@@ -16,7 +16,7 @@ ROS2 环境保留系统 numpy/OpenCV/rclpy 的二进制兼容性，只额外安�
 ## 先运行模拟模式
 
 ```bash
-bash /home/xiao/Lekiwi/ros2_ws/scripts/start.sh
+bash /home/liushixun/Projects/lekiwi-ros2-humble/ros2_ws/scripts/start.sh
 ```
 
 不加参数默认 mock。它只启动合成图像/状态主控，使用独立的 `5655/5656` 端口，不导入舵机驱动。任务启动服务默认禁用。
@@ -25,7 +25,7 @@ bash /home/xiao/Lekiwi/ros2_ws/scripts/start.sh
 
 ```bash
 source /opt/ros/humble/setup.bash
-source /home/xiao/Lekiwi/ros2_ws/install/setup.bash
+source /home/liushixun/Projects/lekiwi-ros2-humble/ros2_ws/install/setup.bash
 ros2 topic list
 ros2 topic echo /joint_states
 ros2 topic echo /lekiwi/status
@@ -42,10 +42,10 @@ ros2 topic pub --rate 10 /cmd_vel geometry_msgs/msg/Twist \
 
 ## 接真实硬件
 
-编辑 `config/runtime.json`：实际车体/主臂串口、摄像头路径和旋转方向、与标定时相同的 ID、数据目录、任务描述、模型目录。当前这些设备路径只是占位配置。先通过官方 `lerobot-setup-motors` 和 `lerobot-calibrate` 完成电机 ID 设置与机械标定；环境是 `.venvs/lekiwi`。主臂用 `so101_leader`，车体用 `lekiwi`。
+编辑 `config/runtime.json`：实际车体/主臂串口、摄像头路径和旋转方向、与标定时相同的 ID、数据目录、任务描述、模型目录，以及 `task_python`（LeRobot 环境的 Python 解释器，桥接层和启动脚本都从这里解析任务环境）。当前串口和摄像头仍是占位配置。先通过官方 `lerobot-setup-motors` 和 `lerobot-calibrate` 完成电机 ID 设置与机械标定；环境是 conda `lekiwi_act`。主臂用 `so101_leader`，车体用 `lekiwi`。
 
 ```bash
-bash /home/xiao/Lekiwi/ros2_ws/scripts/start.sh real
+bash /home/liushixun/Projects/lekiwi-ros2-humble/ros2_ws/scripts/start.sh real
 ```
 
 这条命令会连接真实硬件。主控运行时长默认一小时，指令看门狗保留官方 0.5 秒超时。夹爪保持原始 0～100 标定值；机械臂旋转关节统一使用角度配置，ROS2 侧转换为弧度。`max_relative_target_degrees` 默认 10 度，限制每次机械臂目标与当前位置的差值，不代替按实际安装设置关节范围。
@@ -90,14 +90,14 @@ ros2 service call /lekiwi/stop_recording std_srvs/srv/Trigger '{}'
 训练无需占用机器人或 ROS2：
 
 ```bash
-bash /home/xiao/Lekiwi/ros2_ws/scripts/train_act.sh
+bash /home/liushixun/Projects/lekiwi-ros2-humble/ros2_ws/scripts/train_act.sh
 ```
 
-脚本的默认数据路径应与 `runtime.json` 一致；如更换了路径，修改脚本或用命令行参数覆盖。默认 ACT 视觉骨干首次训练可能下载 ImageNet 权重。恢复示例：
+脚本的默认数据路径取自 `runtime.json`，训练环境与输出目录（`outputs/lekiwi_act`）由脚本按工作空间位置解析。默认 ACT 视觉骨干首次训练可能下载 ImageNet 权重。恢复示例：
 
 ```bash
-source /home/xiao/Lekiwi/.venvs/lekiwi/bin/activate
-lerobot-train --config_path=/home/xiao/Lekiwi/outputs/lekiwi_act/checkpoints/last/pretrained_model/train_config.json --resume=true
+conda activate lekiwi_act
+lerobot-train --config_path=/home/liushixun/Projects/lekiwi-ros2-humble/outputs/lekiwi_act/checkpoints/last/pretrained_model/train_config.json --resume=true
 ```
 
 把 `runtime.json` 中的 `policy_path` 填为实际 `pretrained_model` 目录，确认数据关节/图像与实机一致后：
@@ -107,13 +107,13 @@ ros2 service call /lekiwi/start_policy std_srvs/srv/Trigger '{}'
 ros2 service call /lekiwi/stop_policy std_srvs/srv/Trigger '{}'
 ```
 
-任务服务返回“启动”表示子进程已创建；加载模型、设备连接和后续退出情况以 `/lekiwi/status` 及 `/home/xiao/Lekiwi/logs/tasks/` 的日志为准。不会同时启动采集和 ACT；待旧任务退出后再启动新任务。
+任务服务返回“启动”表示子进程已创建；加载模型、设备连接和后续退出情况以 `/lekiwi/status` 及 `/home/liushixun/Projects/lekiwi-ros2-humble/logs/tasks/` 的日志为准。不会同时启动采集和 ACT；待旧任务退出后再启动新任务。
 
 ## 构建与验证
 
 ```bash
-bash /home/xiao/Lekiwi/ros2_ws/scripts/build.sh
-bash /home/xiao/Lekiwi/ros2_ws/scripts/test.sh
+bash /home/liushixun/Projects/lekiwi-ros2-humble/ros2_ws/scripts/build.sh
+bash /home/liushixun/Projects/lekiwi-ros2-humble/ros2_ws/scripts/test.sh
 ```
 
 测试使用独立 ROS_DOMAIN_ID=91 和临时端口，不连接真实设备。图像/状态时间戳是主控观测到达桥接节点的时间，官方协议不提供硬件采集时间；目前没有相机标定和传感器时间同步。

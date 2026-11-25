@@ -36,11 +36,12 @@ class BridgeNode(Node):
             max_linear=0.3,
             max_angular_deg=90.0,
             expected_cameras=["front", "wrist"],
-            task_config="/home/xiao/Lekiwi/ros2_ws/config/runtime.json",
+            # Empty task paths resolve from the runtime config (see TaskManager.start).
+            task_config="config/runtime.json",
             allow_tasks=False,
-            task_python="/home/xiao/Lekiwi/.venvs/lekiwi/bin/python",
-            task_runner="/home/xiao/Lekiwi/ros2_ws/runtime/task_runner.py",
-            task_log_dir="/home/xiao/Lekiwi/logs/tasks",
+            task_python="",
+            task_runner="",
+            task_log_dir="",
         )
         values = {k: self.declare_parameter(k, v).value for k, v in defaults.items()}
         self.controller = Controller(

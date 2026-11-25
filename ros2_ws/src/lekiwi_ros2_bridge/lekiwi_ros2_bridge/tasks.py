@@ -11,7 +11,8 @@ import time
 class TaskManager:
     def __init__(self, python, runner, config, log_dir, record_ports=(5565, 5566), policy_ports=(5575, 5576)):
         self.python, self.runner, self.config = python, runner, config
-        self.log_dir = Path(log_dir)
+        # Empty python/runner/log_dir means: resolve from the runtime config in start().
+        self.log_dir = Path(log_dir) if log_dir else None
         self.ports = {"record": record_ports, "policy": policy_ports}
         self.proc = None
         self.mode, self.stopping_at, self.log, self.log_path = None, None, None, None
@@ -31,18 +32,31 @@ class TaskManager:
                 raise ValueError(
                     "Configure an existing local pretrained_model directory before policy execution"
                 )
-            if not Path(self.python).is_file() or not Path(self.runner).is_file():
+            # Machine-specific paths resolve from the runtime config: explicit ROS parameters
+            # win, then runtime.json keys, then locations derived from the config file itself
+            # (config lives at <workspace>/config/runtime.json, sources at <workspace>/runtime).
+            config_path = Path(self.config).resolve()
+            workspace = config_path.parent.parent
+            python = self.python or cfg.get("task_python") or ""
+            runner = self.runner or cfg.get("task_runner") or str(workspace / "runtime" / "task_runner.py")
+            log_dir = (
+                self.log_dir
+                if self.log_dir is not None
+                else Path(cfg.get("task_log_dir") or str(workspace.parent / "logs" / "tasks"))
+            )
+            if not Path(python).is_file() or not Path(runner).is_file():
                 raise ValueError("Python3.12 environment or task runner is missing")
         except (OSError, json.JSONDecodeError, TypeError) as exc:
             raise ValueError("Invalid task configuration: " + str(exc)) from exc
-        self.log_dir.mkdir(parents=True, exist_ok=True)
-        self.log_path = self.log_dir / f"{mode}-{time.time_ns()}.log"
+        self.log_dir = log_dir
+        log_dir.mkdir(parents=True, exist_ok=True)
+        self.log_path = log_dir / f"{mode}-{time.time_ns()}.log"
         self.log = self.log_path.open("w")
         cp, op = self.ports[mode]
         args = [
-            self.python,
+            python,
             "-u",
-            self.runner,
+            runner,
             "--mode",
             mode,
             "--config",
