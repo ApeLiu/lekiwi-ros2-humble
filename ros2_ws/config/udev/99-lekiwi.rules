@@ -13,7 +13,12 @@ SUBSYSTEM=="tty", ATTRS{idVendor}=="1a86", ATTRS{idProduct}=="55d3", ATTRS{seria
 SUBSYSTEM=="tty", ATTRS{idVendor}=="1a86", ATTRS{idProduct}=="55d3", ATTRS{serial}=="5C93151033", MODE="0666", SYMLINK+="lekiwi_base"
 
 # 两个相机（Sonix USB 2.0 Camera）型号相同，而且没有序列号，只能按所插的 USB 口绑定。
-# 3-2 是笔记本的一个 USB 口，3-5 是另一个。相机换到别的口后，改这里的端口号再装一次。
+# 相机换到别的口后，改这里的编号再装一次。编号可以在系统里查：
+#   grep -H . /sys/bus/usb/devices/*/idProduct 2>/dev/null | grep 6340
+# 3-5   是笔记本机身上的一个 USB 口：腕部相机   （总线 3，devpath 5）
+# 3-8.1 是拓展坞（集线器）上的一个口：前视相机（总线 3，devpath 8.1）
+# 规则里的属性都必须是同一个设备（这里是 USB 设备本身）的：udev 对同一条规则里的
+# KERNELS / ATTRS 只在同一个上级设备上匹配，一个写接口、一个写设备时永远命中不了。
 # index 0 是出图的节点（index 1 是元数据节点，不用）。
-SUBSYSTEM=="video4linux", ATTR{index}=="0", KERNELS=="3-2:1.0", ATTRS{idVendor}=="0c45", MODE="0666", SYMLINK+="lekiwi_front"
-SUBSYSTEM=="video4linux", ATTR{index}=="0", KERNELS=="3-5:1.0", ATTRS{idVendor}=="0c45", MODE="0666", SYMLINK+="lekiwi_wrist"
+SUBSYSTEM=="video4linux", ATTR{index}=="0", ATTRS{idVendor}=="0c45", ATTRS{idProduct}=="6340", ATTRS{busnum}=="3", ATTRS{devpath}=="8.1", MODE="0666", SYMLINK+="lekiwi_front"
+SUBSYSTEM=="video4linux", ATTR{index}=="0", ATTRS{idVendor}=="0c45", ATTRS{idProduct}=="6340", ATTRS{busnum}=="3", ATTRS{devpath}=="5", MODE="0666", SYMLINK+="lekiwi_wrist"

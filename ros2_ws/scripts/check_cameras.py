@@ -1,16 +1,20 @@
-"""两路相机的帧率诊断：单独出图、同时出图、固定曝光后出图。
+"""两路相机的帧率诊断：单独出图、同时出图、光线测试。
 
-主控按 30 帧/秒取画面。2026-11-25 实测两个相机同时出图时 front 16.8、wrist 24.1 帧/秒。
+主控按 30 帧/秒取画面。2026-11-25 实测前视相机对着桌面时只有 7.7~17 帧/秒，
+对着天花板灯的腕部相机是 30 帧/秒。
+
 帧率不够有三种原因，处理方法完全不同：
 
-1. 抢带宽：两个相机走同一个 USB 控制器。单独出图正常，同时出图才变慢。
-2. 自动曝光：光线不足时相机把曝光时间拉长，单独出图也慢；固定成短曝光后恢复。
-3. 相机或驱动本身达不到 30 帧：单独出图慢，固定曝光后也慢。
+1. 光线不足：这类相机没有曝光时间控制（读数是 -1），由相机内部自动决定。
+   画面暗时相机会放慢出图。加光后恢复。
+2. 传输带宽不够：未压缩的 640×480 画面每路每秒约 18 MB，相机经过集线器或线材不好时会丢帧。
+   分辨率降到 320×240（数据量是原来的四分之一）后恢复。
+3. 相机或驱动本身达不到 30 帧：加光、降低分辨率都没用。
 
 阶段 1、2 用 LeRobot 的相机类，配置取自 runtime.json，和主控启动时完全一致。
-阶段 3 直接用 OpenCV 取画面（不解码），在同一个连接上对比自动曝光和固定曝光。
+阶段 3 需要配合：轮到某个相机时，用手机手电筒对着它的镜头照，再回到终端按回车。
 
-用 LeRobot 环境的 Python 运行（conda lekiwi_act），在仓库根目录执行，约 1 分钟：
+用 LeRobot 环境的 Python 运行（conda lekiwi_act），在仓库根目录执行，约 2 分钟：
 
     python ros2_ws/scripts/check_cameras.py
     python ros2_ws/scripts/check_cameras.py --seconds 15
@@ -24,10 +28,8 @@ import time
 from pathlib import Path
 
 WS = Path(__file__).resolve().parents[1]
-
-# 100 × 100 微秒 = 10 毫秒 = 1/100 秒，远短于 30 帧/秒的一帧（33 毫秒）
-MANUAL_EXPOSURE = 100
-EXPOSURE_MODES = {0.0: "光圈优先", 1.0: "手动", 2.0: "快门优先", 3.0: "自动"}
+FULL = (640, 480)
+SMALL = (320, 240)
 
 
 def summarize(stamps, skip=0.0):
@@ -41,14 +43,12 @@ def summarize(stamps, skip=0.0):
     return (len(stamps) - 1) / (stamps[-1] - stamps[0]), gaps[int(len(gaps) * 0.95)], gaps[-1]
 
 
-def report(label, name, stamps, skip=0.0):
+def report(stamps, skip=0.0):
     fps, p95, worst = summarize(stamps, skip)
     if stamps:
-        print(
-            f"[{name}] {fps:.1f} 帧/秒，95% 的帧间隔 {p95 * 1000:.0f} 毫秒，最大 {worst * 1000:.0f} 毫秒"
-        )
+        print(f"{fps:.1f} 帧/秒，95% 的帧间隔 {p95 * 1000:.0f} 毫秒，最大 {worst * 1000:.0f} 毫秒")
     else:
-        print(f"[{name}] 没有取到画面")
+        print("没有取到画面")
     return fps
 
 
@@ -89,15 +89,15 @@ def save_frame(frame, path):
     print(f"    画面已存到 {path}")
 
 
-def exposure_state(cap):
-    """返回 (可读的描述, 模式代码, 曝光时间)。曝光时间的单位是 100 微秒。"""
-    import cv2
-
-    mode = cap.get(cv2.CAP_PROP_AUTO_EXPOSURE)
-    value = cap.get(cv2.CAP_PROP_EXPOSURE)
-    text = "曝光模式 " + EXPOSURE_MODES.get(mode, f"代码 {mode:g}")
-    text += f"，曝光时间 {value / 10:.1f} 毫秒" if value > 0 else f"，曝光时间读数 {value:g}"
-    return text, mode, value
+def usb_position(path):
+    """相机在 USB 上的位置：3-5 是直插笔记本的口，3-8.1 是经过集线器后的口。"""
+    try:
+        link = Path("/sys/class/video4linux") / Path(path).name / "device"
+        if not link.exists():
+            return "?"
+        return Path(link.resolve()).parent.name
+    except OSError:
+        return "?"
 
 
 class Grabber(threading.Thread):
@@ -121,7 +121,7 @@ class Grabber(threading.Thread):
         self.join(timeout=3)
 
 
-def open_raw(path):
+def open_raw(path, size):
     import cv2
 
     cap = cv2.VideoCapture(path, cv2.CAP_V4L2)
@@ -129,10 +129,85 @@ def open_raw(path):
         cap.release()
         return None
     cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"YUYV"))
-    cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
-    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
-    cap.set(cv2.CAP_PROP_FPS, 30)
+    cap.set(cv2.CAP_PROP_FRAME_WIDTH, float(size[0]))
+    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, float(size[1]))
+    cap.set(cv2.CAP_PROP_FPS, 30.0)
     return cap
+
+
+def raw_session(path, size, seconds):
+    """打开相机取 seconds 秒画面 -> (帧/秒, 画面平均亮度, 一帧画面)。开头 1 秒不计入。"""
+    cap = open_raw(path, size)
+    if cap is None:
+        return None
+    grabber = Grabber(cap)
+    try:
+        grabber.start()
+        time.sleep(seconds + 1.0)
+        grabber.finish()
+        fps = summarize(grabber.stamps, skip=1.0)[0]
+        frame = luma = None
+        if cap.grab():
+            ok, frame = cap.retrieve()
+            if ok:
+                luma = brightness(frame)
+            else:
+                frame = None
+        if grabber.failures:
+            print(f"    （取画面失败 {grabber.failures} 次）")
+        return fps, luma, frame
+    finally:
+        grabber.finish()
+        cap.release()
+
+
+def light_test(name, path, seconds, out_dir):
+    """单独测一个相机：原画面、降到 320×240、加光后。返回 (原画面, 320×240, 加光后) 的帧/秒。"""
+    where = usb_position(path)
+    print(f"\n--- {name} 相机（{path}，USB 位置 {where}，{'经过集线器或拓展坞' if '.' in where else '直插笔记本'}）---")
+    results = {}
+    for label, size, seconds_here, key in (
+        ("原来的画面 640×480", FULL, seconds, "before"),
+        (f"降低分辨率 {SMALL[0]}×{SMALL[1]}", SMALL, 4.0, "small"),
+    ):
+        session = raw_session(path, size, seconds_here)
+        if session is None:
+            print(f"    {label}：相机打不开")
+            return results
+        fps, luma, frame = session
+        results[key] = fps
+        print(f"    {label}：{fps:.1f} 帧/秒" + (f"，画面平均亮度 {luma:.0f}/255" if luma is not None else ""))
+        if key == "before" and frame is not None:
+            save_frame(frame, out_dir / f"{name}_light_before.png")
+    try:
+        input(f"    现在用手机手电筒对着 {name} 相机的镜头照，照好后按回车开始测量（保持照着约 {seconds:g} 秒）...")
+    except (EOFError, KeyboardInterrupt):
+        print("\n    已跳过加光测试。")
+        return results
+    session = raw_session(path, FULL, seconds)
+    if session is None:
+        print("    加光后：相机打不开")
+        return results
+    fps, luma, frame = session
+    results["light"] = fps
+    print(f"    加光后 640×480：{fps:.1f} 帧/秒" + (f"，画面平均亮度 {luma:.0f}/255" if luma is not None else ""))
+    if frame is not None:
+        save_frame(frame, out_dir / f"{name}_light_after.png")
+    return results
+
+
+def judge(results, good_fps):
+    """一个相机的光线测试结果 -> 结论。"""
+    before, small, light = (results.get(k, 0.0) for k in ("before", "small", "light"))
+    if before >= good_fps:
+        return "单独出图本来就正常"
+    if light >= good_fps:
+        return "加光后恢复：光线不足时相机会自己放慢"
+    if small >= good_fps:
+        return "加光没用、降低分辨率后恢复：USB 传输的数据量太大"
+    if "light" in results:
+        return "加光和降低分辨率都没恢复：相机或驱动本身达不到目标帧率"
+    return "加光测试被跳过，无法判断"
 
 
 def main() -> int:
@@ -156,8 +231,8 @@ def main() -> int:
 
     out_dir = Path.cwd() / "outputs" / "camera_check"
     out_dir.mkdir(parents=True, exist_ok=True)
-    results = {}  # (阶段, 相机) -> 帧/秒
     names = list(configs)
+    results = {}  # (阶段, 相机) -> 帧/秒
 
     from lerobot.cameras.opencv import OpenCVCamera
 
@@ -173,7 +248,8 @@ def main() -> int:
         try:
             stamps = measure({name: lambda: latest_stamp(cam)}, seconds)[name]
             print(f"（{name}，{config.index_or_path}，连接用时 {took:.1f} 秒）")
-            results[("单独", name)] = report("单独", name, stamps)
+            print("    ", end="")
+            results[("单独", name)] = report(stamps)
         finally:
             cam.disconnect()
 
@@ -182,83 +258,34 @@ def main() -> int:
     try:
         stamps = measure({name: (lambda c=cam: latest_stamp(c)) for name, cam in cams.items()}, seconds)
         for name in names:
-            results[("同时", name)] = report("同时", name, stamps[name])
-        print("两个相机此刻的曝光设置：")
+            print(f"[{name}]", end=" ")
+            results[("同时", name)] = report(stamps[name])
         for name, cam in cams.items():
-            text, _, _ = exposure_state(cam.videocapture)
             with cam.frame_lock:
                 frame = cam.latest_frame.copy()
-            print(f"  [{name}] {text}；画面平均亮度 {brightness(frame):.0f}/255")
+            print(f"  [{name}] 画面平均亮度 {brightness(frame):.0f}/255")
             save_frame(frame, out_dir / f"{name}.png")
     finally:
         for cam in cams.values():
             cam.disconnect()
 
-    print(f"\n===== 阶段 3：直接用 OpenCV 取画面，对比自动曝光和固定曝光（{MANUAL_EXPOSURE / 10:g} 毫秒）=====")
-    import cv2
-
-    caps = {}
-    for name, config in configs.items():
-        cap = open_raw(config.index_or_path)
-        if cap is None:
-            print(f"[{name}] 打开失败：{config.index_or_path}")
-        else:
-            caps[name] = cap
-    manual_applied = True
+    print("\n===== 阶段 3：光线测试（每个相机单独出图）=====")
+    print("这一步需要你配合：轮到哪个相机，就用手机手电筒对着它的镜头照。")
+    print("分不清手里哪个是哪个，可以打开 outputs/camera_check/ 里刚存的画面来对照。")
+    light_results = {}
     try:
-        if len(caps) == len(names):
-            for label, manual in (("自动曝光", False), ("固定曝光", True)):
-                print(f"\n--- {label}，各取 {seconds:g} 秒 ---")
-                if manual:
-                    for cap in caps.values():
-                        cap.set(cv2.CAP_PROP_EXPOSURE, MANUAL_EXPOSURE)
-                        cap.set(cv2.CAP_PROP_AUTO_EXPOSURE, 1)
-                        cap.set(cv2.CAP_PROP_EXPOSURE, MANUAL_EXPOSURE)
-                    time.sleep(0.5)
-                grabbers = {name: Grabber(cap) for name, cap in caps.items()}
-                for grabber in grabbers.values():
-                    grabber.start()
-                try:
-                    time.sleep(seconds + 1.0)  # 开头 1 秒是稳定时间，不计入
-                finally:
-                    for grabber in grabbers.values():
-                        grabber.finish()
-                for name in names:
-                    cap, grabber = caps[name], grabbers[name]
-                    # 开头 1 秒的帧不计入
-                    results[(label, name)] = report(label, name, grabber.stamps, skip=1.0)
-                    text, mode, _ = exposure_state(cap)
-                    print(f"    {text}" + ("" if grabber.failures == 0 else f"；取画面失败 {grabber.failures} 次"))
-                    if manual and mode != 1:
-                        manual_applied = False
-                    if cap.grab():
-                        ok, frame = cap.retrieve()
-                        if ok:
-                            print(f"    画面平均亮度 {brightness(frame):.0f}/255")
-                            save_frame(frame, out_dir / f"{name}_{'manual' if manual else 'auto'}.png")
+        for name, config in configs.items():
+            light_results[name] = light_test(name, config.index_or_path, seconds, out_dir)
     except KeyboardInterrupt:
-        pass
-    finally:
-        for cap in caps.values():
-            cap.release()
+        print("\n阶段 3 被中断。")
 
     print("\n===== 结论 =====")
-    alone_ok = all(results.get(("单独", name), 0.0) >= good_fps for name in names)
     both_ok = all(results.get(("同时", name), 0.0) >= good_fps for name in names)
-    manual_ok = all(results.get(("固定曝光", name), 0.0) >= good_fps for name in names)
     if both_ok:
-        print("两个相机同时出图正常。")
+        print(f"两个相机同时出图正常，都是 {expected_fps} 帧/秒。")
         return 0
-    if alone_ok:
-        print("单独出图正常、同时出图变慢：两个相机在抢同一条 USB 通道的带宽。")
-    elif not manual_applied:
-        print("单独出图就偏慢，但相机不接受固定曝光，无法判断是不是曝光时间造成的。")
-    elif manual_ok:
-        print("固定曝光后恢复到目标帧率：光线不足时自动曝光把帧率拉低了。")
-    elif ("固定曝光", names[0]) in results:
-        print("固定曝光后仍然偏慢：相机或驱动本身达不到目标帧率。")
-    else:
-        print("阶段 3 没有跑成。")
+    for name in names:
+        print(f"[{name}] {judge(light_results.get(name, {}), good_fps)}")
     print("把上面的完整输出发回来。")
     return 1
 
