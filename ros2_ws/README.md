@@ -42,7 +42,14 @@ ros2 topic pub --rate 10 /cmd_vel geometry_msgs/msg/Twist \
 
 ## 接真实硬件
 
-编辑 `config/runtime.json`：实际车体/主臂串口、摄像头路径和旋转方向、与标定时相同的 ID、数据目录、任务描述、模型目录，以及 `task_python`（LeRobot 环境的 Python 解释器，桥接层和启动脚本都从这里解析任务环境）。当前串口和摄像头仍是占位配置。先通过官方 `lerobot-setup-motors` 和 `lerobot-calibrate` 完成电机 ID 设置与机械标定；环境是 conda `lekiwi_act`。主臂用 `so101_leader`，车体用 `lekiwi`。
+编辑 `config/runtime.json`：实际车体/主臂串口、摄像头路径和旋转方向、与标定时相同的 ID、数据目录、任务描述、模型目录，以及 `task_python`（LeRobot 环境的 Python 解释器，桥接层和启动脚本都从这里解析任务环境）。串口和相机用固定名字（见下一节），其余按实际填写。标定走官方命令，环境是 conda `lekiwi_act`，ID 必须和 `runtime.json` 一致（主臂 `so101_leader`，车体 `lekiwi`）。车体标定只需要接了 9 个舵机的那块板（`/dev/lekiwi_base`），先确认板子没认反：
+
+```bash
+python ros2_ws/scripts/check_servo_ids.py   # /dev/lekiwi_base 应答 ID 1~9，/dev/lekiwi_leader 应答 ID 1~6
+lerobot-calibrate --robot.type=lekiwi --robot.port=/dev/lekiwi_base --robot.id=lekiwi --robot.cameras={}
+```
+
+`--robot.cameras={}` 不能省：官方默认的相机配置是 `/dev/video0`（笔记本自带摄像头）加相机不支持的 MJPG 格式，标定会在连接相机时失败。相机没有标定步骤，方向由 `runtime.json` 的 `front_rotation`、`wrist_rotation` 决定，装好后看画面正不正再改。舵机 ID 设置用 `lerobot-setup-motors`。
 
 ### 固定设备名
 
