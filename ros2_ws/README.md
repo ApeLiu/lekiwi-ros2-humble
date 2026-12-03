@@ -60,14 +60,14 @@ ros2 topic pub --rate 10 /cmd_vel geometry_msgs/msg/Twist \
 | O / L | 腕拧转 |
 | P / ; | 夹爪 |
 
-按住才动，松开就停。终端只知道键被按下、不知道何时松开，所以按键由一个小窗口接收，窗口要先点一下拿到焦点；焦点离开窗口（或主控掉线、急停）时底盘立即停。从臂每步在实测位置上加 3°，目标不超出整车标定范围（留 2° 余量），所以要先完成整车标定。Esc、Q 或 Ctrl+C 退出。
+按住才动，松开就停。终端只知道键被按下、不知道何时松开，所以按键由一个小窗口接收，窗口要先点一下拿到焦点；焦点离开窗口（或主控掉线、急停）时底盘立即停。从臂按住时以固定速度连续移动：目标每 25 毫秒前进一小步，并且始终领先实测位置不超过 6°，所以舵机跟不上或被挡住时目标不会跑远，松开后最多再走完剩下的 6° 就停。目标不超出整车标定范围（留 2° 余量），所以要先完成整车标定；实测位置已经在范围外的关节只能往回走，窗口里会标红提示。Esc、Q 或 Ctrl+C 退出。
 
 ```bash
 source /home/liushixun/Projects/lekiwi-ros2-humble/ros2_ws/scripts/client-env.sh mock   # 或 real，和启动主控的终端在同一个域
 python /home/liushixun/Projects/lekiwi-ros2-humble/ros2_ws/scripts/keyboard_teleop.py
 ```
 
-默认底盘 0.05 米/秒、转向 0.2 弧度/秒。`--base-speed 0.07 --turn-speed 0.45` 是仿真的默认速度。实车上某个关节的方向和仿真相反时，用 `--invert shoulder_pan,wrist_roll` 这样的参数把它反过来。
+默认底盘 0.05 米/秒、转向 0.2 弧度/秒、从臂 30 度/秒。`--base-speed 0.07 --turn-speed 0.45` 是仿真的默认速度，`--arm-speed` 调从臂速度。实车上某个关节的方向和仿真相反时，用 `--invert shoulder_pan,wrist_roll` 这样的参数把它反过来。
 
 ## 接真实硬件
 

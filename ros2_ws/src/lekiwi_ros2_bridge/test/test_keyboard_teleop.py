@@ -1,4 +1,4 @@
-"""Keyboard teleop script: key mapping, stepping, and the real bridge driven from the Qt window."""
+"""Keyboard teleop script: key mapping, continuous stepping, and the real bridge driven from the Qt window."""
 
 import importlib.util
 import json
@@ -36,6 +36,10 @@ spec = importlib.util.spec_from_file_location("lekiwi_keyboard_teleop", SCRIPT)
 kt = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(kt)
 
+TICK = 0.025  # the script's QTimer period
+ARM_STEP = pytest.approx(math.degrees(kt.ARM_SPEED * TICK))  # 0.75 degrees per tick
+GRIPPER_STEP = pytest.approx(kt.GRIPPER_SPEED * TICK)  # 1.5 units per tick
+
 
 class Recorder:
     def __init__(self, owner, name):
@@ -49,11 +53,13 @@ class FakeNode:
     """The attributes and calls that apply_held_keys and move_arm use; move_arm is the real one."""
 
     def __init__(self, ready=True, invert=()):
-        self.base_speed, self.turn_speed, self.invert = 0.05, 0.2, frozenset(invert)
+        self.base_speed, self.turn_speed, self.arm_speed = 0.05, 0.2, kt.ARM_SPEED
+        self.invert = frozenset(invert)
         self.base_moving, self.ready = False, ready
         self.limits = {name: math.radians(60) for name in kt.JOINTS}
         self.positions, self.gripper_position = {}, None
-        self.gripper_at, self.last_step = float("-inf"), float("-inf")
+        self.tick_at = 1.0 - TICK  # one tick before the fake clock starts, like a window that is already running
+        self.targets = {}
         self.velocities, self.arm_goals, self.gripper_goals = [], [], []
         self.arm, self.gripper = Recorder(self, "arm_goals"), Recorder(self, "gripper_goals")
 
@@ -63,23 +69,43 @@ class FakeNode:
     def send_velocity(self, x=0.0, y=0.0, turn=0.0):
         self.velocities.append((x, y, turn))
 
-    def move_arm(self, directions):
-        kt.KeyboardTeleop.move_arm(self, directions)
+    track = kt.KeyboardTeleop.track
+
+    def move_arm(self, directions, dt):
+        kt.KeyboardTeleop.move_arm(self, directions, dt)
 
 
-def names_and_positions(goal):
-    return list(goal.name), [round(math.degrees(p), 6) for p in goal.position]
+class Clock:
+    def __init__(self, now=1.0):
+        self.now = now
+
+    def __call__(self):
+        return self.now
+
+
+def run(node, keys, beats, clock):
+    """Hold `keys` for `beats` ticks of 25 ms on a fake clock."""
+    for _ in range(beats):
+        kt.apply_held_keys(node, set(keys))
+        clock.now += TICK
+
+
+def arm_degrees(node):
+    """(joint, degrees) of every arm goal sent so far."""
+    return [(goal.name[0], pytest.approx(math.degrees(goal.position[0]))) for goal in node.arm_goals]
 
 
 def gripper_values(node):
-    return [message.data for message in node.gripper_goals]
+    return [pytest.approx(message.data) for message in node.gripper_goals]
 
 
 def test_held_key_drives_until_released_and_the_key_set_matches_the_sim():
     node = FakeNode()
-    kt.apply_held_keys(node, {"w"})
-    kt.apply_held_keys(node, {"w"})
-    kt.apply_held_keys(node, set())
+    clock = Clock()
+    with patch.object(kt, "monotonic", side_effect=clock):
+        run(node, {"w"}, 1, clock)
+        run(node, {"w"}, 1, clock)
+        run(node, set(), 1, clock)
     assert node.velocities == [(0.05, 0.0, 0.0), (0.05, 0.0, 0.0), (0.0, 0.0, 0.0)]
     assert node.arm_goals == [] and not node.base_moving
     # Base keys from local_teleop.py; arm keys from lekiwi_teleoperate ArmTeleop.ARM_TELEOP_KEYS.
@@ -96,10 +122,12 @@ def test_held_key_drives_until_released_and_the_key_set_matches_the_sim():
 
 def test_base_directions_and_diagonal_speed_limit():
     node = FakeNode()
-    kt.apply_held_keys(node, {"w", "a", "z"})
-    x, y, turn = node.velocities[-1]
-    assert x > 0 and y > 0 and turn == 0.2 and math.hypot(x, y) == pytest.approx(0.05)
-    kt.apply_held_keys(node, {"s", "d", "x"})
+    clock = Clock()
+    with patch.object(kt, "monotonic", side_effect=clock):
+        run(node, {"w", "a", "z"}, 1, clock)
+        x, y, turn = node.velocities[-1]
+        assert x > 0 and y > 0 and turn == 0.2 and math.hypot(x, y) == pytest.approx(0.05)
+        run(node, {"s", "d", "x"}, 1, clock)
     assert node.velocities[-1][0] < 0 and node.velocities[-1][1] < 0 and node.velocities[-1][2] == -0.2
 
 
@@ -107,76 +135,121 @@ def test_arm_pairs_follow_the_sim_and_invert_flips_a_joint():
     # In the sim every first key increases its joint (T pan right, G pan left, ...).
     for name, (positive, negative) in kt.ARM_KEYS.items():
         node = FakeNode()
-        with patch.object(kt, "monotonic", side_effect=[1.0, 1.2]):
-            if name == "gripper":
-                node.gripper_position, node.gripper_at = 50.0, 1.0
-            else:
-                node.positions = {name: 0.0}
-            kt.apply_held_keys(node, {positive})
-            kt.apply_held_keys(node, {negative})
+        clock = Clock()
+        with patch.object(kt, "monotonic", side_effect=clock):
+            node.positions = {name: 0.0}
+            node.gripper_position = 50.0
+            run(node, {positive}, 2, clock)
+            run(node, {negative}, 1, clock)
         if name == "gripper":
-            # The fake has no feedback, so both steps start from the same measured gripper position.
-            assert gripper_values(node) == [54.0, 46.0], name
+            assert gripper_values(node) == [51.5, 53.0, 48.5], name
         else:
-            assert [names_and_positions(g) for g in node.arm_goals] == [([name], [3.0]), ([name], [-3.0])], name
+            assert arm_degrees(node) == [(name, ARM_STEP), (name, 2 * 0.75), (name, -0.75)], name
             assert node.velocities == []
     node = FakeNode(invert={"shoulder_pan"})
+    clock = Clock()
     node.positions = {"shoulder_pan": 0.0}
-    with patch.object(kt, "monotonic", return_value=1.0):
-        kt.apply_held_keys(node, {"t"})
-    assert names_and_positions(node.arm_goals[-1]) == (["shoulder_pan"], [-3.0])
+    with patch.object(kt, "monotonic", side_effect=clock):
+        run(node, {"t"}, 1, clock)
+    assert arm_degrees(node) == [("shoulder_pan", -0.75)]
 
 
-def test_opposite_keys_cancel_and_lost_feedback_stops_the_base():
+def test_opposite_keys_cancel_and_lost_feedback_stops_everything():
     node = FakeNode()
-    kt.apply_held_keys(node, {"w", "s", "i", "k"})
-    assert node.velocities == [] and node.arm_goals == []
-    node = FakeNode()
-    kt.apply_held_keys(node, {"w"})
-    node.ready = False
-    kt.apply_held_keys(node, {"w"})
+    clock = Clock()
+    node.positions = {"elbow_flex": 0.0}
+    with patch.object(kt, "monotonic", side_effect=clock):
+        run(node, {"w", "s", "i", "k"}, 1, clock)
+        assert node.velocities == [] and node.arm_goals == []
+        run(node, {"w", "u"}, 1, clock)
+        node.ready = False
+        run(node, {"w", "u"}, 1, clock)
     assert node.velocities == [(0.05, 0.0, 0.0), (0.0, 0.0, 0.0)] and not node.base_moving
+    assert len(node.arm_goals) == 1 and node.targets == {}, "A held joint restarts from the measured position"
 
 
-def test_held_joint_steps_from_the_measured_position_and_stops_at_the_limit():
+def test_held_joint_moves_at_a_constant_speed_and_its_goal_never_runs_away():
     node = FakeNode()
-    ticks = iter([1.0, 1.2, 1.4, 1.6, 1.8, 2.0])
-    with patch.object(kt, "monotonic", side_effect=lambda: next(ticks)):
-        node.positions = {"elbow_flex": 0.0}
-        kt.apply_held_keys(node, {"u"})
-        assert names_and_positions(node.arm_goals[-1]) == (["elbow_flex"], [3.0])
-        node.positions = {"elbow_flex": math.radians(59.0)}
-        kt.apply_held_keys(node, {"u"})
-        assert names_and_positions(node.arm_goals[-1]) == (["elbow_flex"], [60.0])
-        # A joint up to 2 degrees past its limit may only move back; further out it is left alone.
-        before = len(node.arm_goals)
-        node.positions = {"elbow_flex": math.radians(61.0)}
-        kt.apply_held_keys(node, {"u"})
-        kt.apply_held_keys(node, {"j"})
-        assert len(node.arm_goals) == before + 1
-        assert names_and_positions(node.arm_goals[-1]) == (["elbow_flex"], [58.0])
-        node.positions = {"elbow_flex": math.radians(70.0)}
-        kt.apply_held_keys(node, {"j"})
+    clock = Clock()
+    node.positions = {"elbow_flex": math.radians(10.0)}
+    with patch.object(kt, "monotonic", side_effect=clock):
+        # The measured position does not move (the servo is blocked): the goal stops 6 degrees ahead.
+        run(node, {"u"}, 10, clock)
+        assert arm_degrees(node) == [("elbow_flex", 10.0 + 0.75 * i) for i in range(1, 9)] + [("elbow_flex", 16.0)] * 2
+        # The servo caught up: the goal moves on, still at most 6 degrees ahead.
+        node.positions = {"elbow_flex": math.radians(15.0)}
+        run(node, {"u"}, 1, clock)
+        assert arm_degrees(node)[-1] == ("elbow_flex", 16.75)
+        # Direction reversed while still held: restart from the measured position, no jump.
+        run(node, {"j"}, 1, clock)
+        assert arm_degrees(node)[-1] == ("elbow_flex", 14.25)
+        # Released: nothing more is sent; the servo finishes the remaining lead and stops.
+        run(node, set(), 3, clock)
+        assert len(node.arm_goals) == 12 and "elbow_flex" not in node.targets
+
+
+def test_joints_stop_at_the_limit_and_can_come_back_from_beyond_it():
+    node = FakeNode()
+    clock = Clock()
+    node.limits["wrist_roll"] = math.radians(6.0)
+    with patch.object(kt, "monotonic", side_effect=clock):
+        node.positions = {"wrist_roll": 0.0}
+        run(node, {"o"}, 20, clock)
+        roll = [math.degrees(goal.position[0]) for goal in node.arm_goals]
+        # 0.75 degrees per tick up to the limit; rounding may repeat the limit value once, never more.
+        assert roll == sorted(roll) and max(roll) == pytest.approx(6.0) and 8 <= len(roll) <= 9
+        assert all(b - a == pytest.approx(0.75) for a, b in zip(roll, roll[1:]) if b - a > 1e-6)
+        run(node, {"l"}, 1, clock)
+        assert arm_degrees(node)[-1] == ("wrist_roll", -0.75)
+        sent = len(node.arm_goals)
+        # Measured 10 degrees beyond its range: pressing further out sends nothing, coming back is allowed.
+        node.positions = {"wrist_roll": math.radians(70.0)}
+        run(node, {"o"}, 3, clock)
+        assert len(node.arm_goals) == sent
+        run(node, {"l"}, 2, clock)
+        assert arm_degrees(node)[-2:] == [("wrist_roll", 69.25), ("wrist_roll", 68.5)]
         # No measured position: nothing is commanded for that joint.
         node.positions = {}
-        kt.apply_held_keys(node, {"u"})
-        assert len(node.arm_goals) == before + 1
+        run(node, {"l"}, 1, clock)
+        assert len(node.arm_goals) == sent + 2
 
 
-def test_steps_are_rate_limited_and_the_gripper_needs_fresh_feedback():
+def test_gripper_needs_a_valid_measured_position_and_stops_at_its_ends():
     node = FakeNode()
+    clock = Clock()
+    with patch.object(kt, "monotonic", side_effect=clock):
+        run(node, {"p"}, 2, clock)
+        assert gripper_values(node) == []
+        node.gripper_position = 150.0
+        run(node, {"p"}, 1, clock)
+        assert gripper_values(node) == []
+        node.gripper_position = 98.0
+        run(node, {"p"}, 3, clock)
+        assert gripper_values(node) == [99.5, 100.0]
+        node.gripper_position = 100.0
+        run(node, {";"}, 2, clock)
+    assert gripper_values(node) == [99.5, 100.0, 98.5, 97.0]
+
+
+def test_a_stalled_window_does_not_make_the_goal_jump():
+    node = FakeNode()
+    clock = Clock()
     node.positions = {"elbow_flex": 0.0}
-    with patch.object(kt, "monotonic", side_effect=[1.0, 1.05]):
-        kt.apply_held_keys(node, {"u"})
-        kt.apply_held_keys(node, {"u"})
-    assert len(node.arm_goals) == 1
+    with patch.object(kt, "monotonic", side_effect=clock):
+        run(node, {"u"}, 1, clock)
+        clock.now += 5.0  # the window froze for five seconds
+        run(node, {"u"}, 1, clock)
+    assert arm_degrees(node) == [("elbow_flex", 0.75), ("elbow_flex", 3.75)], "At most 0.1 s of motion per tick"
+
+
+def test_readout_shows_the_measured_angle_and_flags_a_joint_outside_its_range():
     node = FakeNode()
-    node.gripper_position, node.gripper_at = 50.0, 0.9
-    with patch.object(kt, "monotonic", side_effect=[1.0, 1.2]):
-        kt.apply_held_keys(node, {"p"})
-        node.gripper_at = float("-inf")
-        kt.apply_held_keys(node, {"p"})
-    assert gripper_values(node) == [54.0]
+    node.positions = {"elbow_flex": math.radians(-12.4), "wrist_roll": math.radians(70)}
+    node.gripper_position = 53.0
+    assert kt.joint_text(node, "elbow_flex") == "肘部\n-12°（范围 ±60°）"
+    assert kt.joint_text(node, "wrist_roll") == "腕拧转\n+70°（范围 ±60°）\n已超出范围，只能往回走"
+    assert kt.joint_text(node, "gripper") == "夹爪\n53 / 100"
+    assert kt.joint_text(node, "shoulder_pan") == "肩摆\n没有反馈"
 
 
 def free_port():
@@ -285,24 +358,36 @@ def test_window_keys_reach_the_real_bridge_and_release_stops_everything():
         until(node.controls_ready)
         assert window.isActiveWindow()
         assert take_actions() == [], "Nothing moves before a key is pressed"
+        assert window.readout["elbow_flex"].text().startswith("肘部\n+0°")
 
         during, after = held("w", 0.3)
         assert len(during) >= 5 and flat("x.vel", during[1:]) == pytest.approx([0.05] * (len(during) - 1)), "W repeats"
-        # The bridge may send one more tick with the speed that was already in flight when W was released.
-        assert after and flat("x.vel", after[1:]) == pytest.approx([0.0] * (len(after) - 1)), "Releasing W stops"
+        # A tick or two with the speed that was already in flight when W was released may still arrive.
+        assert len(after) >= 4 and set(flat("x.vel", after[2:])) == {0.0}, "Releasing W stops"
         assert all(set(a) == {"x.vel", "y.vel", "theta.vel"} for a in during[1:] + after), "No arm goal from a base key"
 
+        # U for half a second: the elbow goal grows in small steps, about 30 degrees per second, then holds.
         during, after = held("u", 0.55)
         elbow = flat("arm_elbow_flex.pos", during + after)
-        assert elbow and elbow[-1] == max(elbow), "The elbow goal holds after release"
-        steps = sorted({round(value, 6) for value in elbow})
-        assert steps == [3.0 * (i + 1) for i in range(len(steps))] and 3 <= len(steps) <= 6
+        assert len(elbow) >= 10 and elbow == sorted(elbow), "The elbow goal never goes back"
+        assert all(0 <= b - a <= 3.0 for a, b in zip(elbow, elbow[1:])), "Continuous motion, no jumps"
+        assert 9.0 <= elbow[-1] <= 21.0, "30 degrees per second for about half a second"
+        assert flat("arm_elbow_flex.pos", after[1:]) == pytest.approx([elbow[-1]] * (len(after) - 1)), "Holds after release"
         assert all(set(a) <= {"arm_elbow_flex.pos", "x.vel", "y.vel", "theta.vel"} for a in during), "Only the elbow"
+        assert window.readout["elbow_flex"].text().startswith(f"肘部\n+{elbow[-1]:.0f}°")
+
+        # The gripper moves the same way: 60 units per second, 1.5 per tick.
+        during, _ = held("p", 0.3)
+        grip = flat("arm_gripper.pos", during)
+        assert len(grip) >= 5 and grip == sorted(grip) and 62.0 <= grip[-1] <= 74.0, "60 units per second"
+        assert all(0 <= b - a <= 6.0 for a, b in zip(grip, grip[1:]))
 
         during, after = held("o", 0.9)
         roll = flat("arm_wrist_roll.pos", during + after)
-        assert roll and max(roll) == pytest.approx(6.0), "A held joint stops at its limit"
-        assert flat("arm_elbow_flex.pos", after) == pytest.approx([max(elbow)] * len(after)), "The elbow still holds"
+        assert roll and roll == sorted(roll) and roll[-1] == pytest.approx(6.0), "A held joint stops at its limit"
+        assert max(b - a for a, b in zip(roll, roll[1:])) <= 3.0
+        assert flat("arm_elbow_flex.pos", after) == pytest.approx([elbow[-1]] * len(after)), "The elbow still holds"
+
 
         # Space stops the base while W is still held.
         QTest.keyPress(window, Qt.Key_W)
@@ -328,7 +413,7 @@ def test_window_keys_reach_the_real_bridge_and_release_stops_everything():
 
         during, after = held("d", 0.3)  # D is sideways to the right, like the sim: negative y.
         assert len(during) >= 5 and flat("y.vel", during[1:]) == pytest.approx([-0.05] * (len(during) - 1))
-        assert after and flat("y.vel", after[1:]) == pytest.approx([0.0] * (len(after) - 1))
+        assert len(after) >= 4 and set(flat("y.vel", after[2:])) == {0.0}
     finally:
         window.close()
         app.processEvents()
