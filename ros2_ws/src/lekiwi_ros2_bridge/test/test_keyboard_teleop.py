@@ -270,9 +270,12 @@ def test_window_keys_reach_the_real_bridge_and_release_stops_everything():
         QTest.keyPress(window, hold(key))
         pump(seconds)
         during = take_actions()
+        assert key.upper() in window.held.text(), "The window names the held key"
         QTest.keyRelease(window, hold(key))
         pump(0.3)
-        return during, take_actions()
+        after = take_actions()
+        assert window.held.text() == "当前没有按键", "The window shows that nothing is held"
+        return during, after
 
     def flat(axis, actions):
         # A tick sent before the key's command reached the bridge carries no arm goal yet.

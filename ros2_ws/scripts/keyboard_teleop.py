@@ -32,7 +32,7 @@ from time import monotonic
 
 from geometry_msgs.msg import Twist
 from PyQt5.QtCore import QCoreApplication, QEvent, Qt, QTimer
-from PyQt5.QtWidgets import QApplication, QLabel, QVBoxLayout, QWidget
+from PyQt5.QtWidgets import QApplication, QLabel, QSizePolicy, QVBoxLayout, QWidget
 import rclpy
 from rclpy.node import Node
 from sensor_msgs.msg import JointState
@@ -204,6 +204,13 @@ def apply_held_keys(node, keys):
         node.move_arm(directions)
 
 
+def describe_keys(keys):
+    """窗口上显示当前按着的键：没车可看时（mock）靠它确认指令发出去了。"""
+    if not keys:
+        return "当前没有按键"
+    return "正在控制：" + " ".join(sorted(key.upper() for key in keys))
+
+
 class ControlWindow(QWidget):
     def __init__(self, node):
         super().__init__()
@@ -212,15 +219,22 @@ class ControlWindow(QWidget):
         self.setWindowTitle("LeKiwi 键盘控制")
         self.setFocusPolicy(Qt.StrongFocus)
         layout = QVBoxLayout(self)
-        layout.addWidget(QLabel("底盘   W/S 前进后退    A/D 左移右移    Z/X 左转右转    空格 停车"))
-        layout.addWidget(QLabel("从臂   " + "    ".join(ARM_LABELS[name] for name in ("shoulder_pan", "shoulder_lift", "elbow_flex"))))
-        layout.addWidget(QLabel("       " + "    ".join(ARM_LABELS[name] for name in ("wrist_flex", "wrist_roll", "gripper"))))
+        # 文字行不跟着窗口拉伸，多余的空白留在最下面。
+        layout.addStretch()
         flipped = "，已反向：" + "、".join(sorted(node.invert)) if node.invert else ""
-        layout.addWidget(QLabel(
-            f"按住才动，松开就停。Esc 或 Q 退出。底盘 {node.base_speed:g} 米/秒，转向 {math.degrees(node.turn_speed):.0f} 度/秒{flipped}"
-        ))
-        self.status = QLabel()
-        layout.addWidget(self.status)
+        self.held, self.status = QLabel(), QLabel()
+        labels = [
+            QLabel("底盘   W/S 前进后退    A/D 左移右移    Z/X 左转右转    空格 停车"),
+            QLabel("从臂   " + "    ".join(ARM_LABELS[name] for name in ("shoulder_pan", "shoulder_lift", "elbow_flex"))),
+            QLabel("       " + "    ".join(ARM_LABELS[name] for name in ("wrist_flex", "wrist_roll", "gripper"))),
+            QLabel("按住才动，松开就停。Esc 或 Q 退出。底盘 "
+                   f"{node.base_speed:g} 米/秒，转向 {math.degrees(node.turn_speed):.0f} 度/秒{flipped}"),
+            self.held,
+            self.status,
+        ]
+        for label in labels:
+            label.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
+            layout.insertWidget(layout.count() - 1, label)
 
     def keyPressEvent(self, event):
         if event.isAutoRepeat():
@@ -280,6 +294,7 @@ class ControlWindow(QWidget):
         else:
             text = "等待主控：确认 start.sh 在运行、处于同一个 ROS 域、控制模式是 ros 且没有急停。"
         self.status.setText(text)
+        self.held.setText(describe_keys(self.keys) if self.isActiveWindow() else "当前没有按键（窗口没有焦点）")
 
 
 def main():
