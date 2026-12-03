@@ -40,6 +40,35 @@ ros2 topic pub --rate 10 /cmd_vel geometry_msgs/msg/Twist \
 
 停止发布后约 0.3 秒底盘目标归零。节点启动/主控重连时不会自动恢复旧指令。
 
+## 键盘遥控
+
+`scripts/keyboard_teleop.py` 用键盘同时控制底盘和从臂，不需要主臂，按键和 Ekumen 仿真一致：
+
+| 底盘 | 按住 |
+|---|---|
+| W / S | 前进 / 后退 |
+| A / D | 左移 / 右移 |
+| Z / X | 左转 / 右转 |
+| 空格 | 停车 |
+
+| 从臂 | 按住（前一个增大，后一个减小） |
+|---|---|
+| T / G | 肩摆 |
+| Y / H | 肩抬 |
+| U / J | 肘部 |
+| I / K | 腕俯仰 |
+| O / L | 腕拧转 |
+| P / ; | 夹爪 |
+
+按住才动，松开就停。终端只知道键被按下、不知道何时松开，所以按键由一个小窗口接收，窗口要先点一下拿到焦点；焦点离开窗口（或主控掉线、急停）时底盘立即停。从臂每步在实测位置上加 3°，目标不超出整车标定范围（留 2° 余量），所以要先完成整车标定。Esc、Q 或 Ctrl+C 退出。
+
+```bash
+source /home/liushixun/Projects/lekiwi-ros2-humble/ros2_ws/scripts/client-env.sh mock   # 或 real，和启动主控的终端在同一个域
+python /home/liushixun/Projects/lekiwi-ros2-humble/ros2_ws/scripts/keyboard_teleop.py
+```
+
+默认底盘 0.05 米/秒、转向 0.2 弧度/秒。`--base-speed 0.07 --turn-speed 0.45` 是仿真的默认速度。实车上某个关节的方向和仿真相反时，用 `--invert shoulder_pan,wrist_roll` 这样的参数把它反过来。
+
 ## 接真实硬件
 
 编辑 `config/runtime.json`：实际车体/主臂串口、摄像头路径和旋转方向、与标定时相同的 ID、数据目录、任务描述、模型目录，以及 `task_python`（LeRobot 环境的 Python 解释器，桥接层和启动脚本都从这里解析任务环境）。串口和相机用固定名字（见下一节），其余按实际填写。标定走官方命令，环境是 conda `lekiwi_act`，ID 必须和 `runtime.json` 一致（主臂 `so101_leader`，车体 `lekiwi`）。车体标定只需要接了 9 个舵机的那块板（`/dev/lekiwi_base`），先确认板子没认反：
