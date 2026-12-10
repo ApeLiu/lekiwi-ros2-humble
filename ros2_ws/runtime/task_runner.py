@@ -6,6 +6,8 @@ import json
 from pathlib import Path
 import signal
 
+from lekiwi_runtime_config import make_camera_configs, validate_policy_cameras
+
 
 def record(cfg, command_port, observation_port):
     from lerobot.configs.video import RGBEncoderConfig
@@ -18,52 +20,22 @@ def record(cfg, command_port, observation_port):
     from lerobot.teleoperators.so_leader import SO101Leader, SO101LeaderConfig
     from lerobot.utils.constants import ACTION, OBS_STR
     from lerobot.utils.feature_utils import hw_to_dataset_features
+    from lerobot.utils.keyboard_input import init_keyboard_listener
 
     root = Path(cfg["dataset_root"])
     if root.exists():
         raise ValueError("Dataset already exists; choose a new dataset_root before starting another session")
     if cfg["task"].startswith("请修改"):
         raise ValueError("Set a meaningful task description in config/runtime.json before recording")
-    # Cameras are optional: without front/wrist configured in runtime.json, run
-    # a state-only dataset (no video) so real-time teleop works with no cameras.
-    use_videos = bool(cfg.get("front_camera") or cfg.get("wrist_camera"))
-    client_kwargs = dict(
+    cameras = make_camera_configs(cfg)
+    use_videos = bool(cameras)
+    robot = LeKiwiClient(LeKiwiClientConfig(
         remote_ip="127.0.0.1",
         id=cfg["robot_id"],
         port_zmq_cmd=command_port,
         port_zmq_observations=observation_port,
-    )
-    if not use_videos:
-        client_kwargs["cameras"] = {}
-    else:
-        # The client does not open cameras itself; it receives JPEG frames from
-        # the host over ZMQ. But its `config.cameras` width/height define the
-        # dataset image feature shapes, so they MUST match what the host sends
-        # (start_host.py configures both cameras at width=320, height=240,
-        # fourcc=YUYV, with front_rotation/wrist_rotation applied). Build a
-        # matching client-side camera config here so shapes line up.
-        from lerobot.cameras import Cv2Rotation
-        from lerobot.cameras.opencv import OpenCVCameraConfig
-
-        _rot = {
-            0: Cv2Rotation.NO_ROTATION,
-            90: Cv2Rotation.ROTATE_90,
-            180: Cv2Rotation.ROTATE_180,
-            270: Cv2Rotation.ROTATE_270,
-        }
-        client_kwargs["cameras"] = {
-            name: OpenCVCameraConfig(
-                index_or_path=Path(cfg[name + "_camera"]),
-                fps=cfg["fps"],
-                width=320,
-                height=240,
-                fourcc="YUYV",
-                rotation=_rot[cfg[name + "_rotation"]],
-            )
-            for name in ("front", "wrist")
-            if cfg.get(name + "_camera")
-        }
-    robot = LeKiwiClient(LeKiwiClientConfig(**client_kwargs))
+        cameras=cameras,
+    ))
     leader = SO101Leader(SO101LeaderConfig(port=cfg["leader_port"], id=cfg["leader_id"], use_degrees=True))
     if not leader.calibration:
         raise ValueError("SO101 calibration is missing. Calibrate the leader interactively before recording.")
@@ -72,13 +44,17 @@ def record(cfg, command_port, observation_port):
     # maps to the robot's `arm_shoulder_pan.pos`); the keyboard drives the base
     # (x/y/theta velocity, prefix ""). CompositeTeleoperator is a Teleoperator, so
     # record_loop() actually reads actions from it (a bare list was skipped).
+    base_mapping = KeyboardToBaseActionProcessorStep()
     teleop = CompositeTeleoperator(
         devices=[(leader, "arm_"), (keyboard, "")],
-        mapping=KeyboardToBaseActionProcessorStep(),
+        mapping=base_mapping,
     )
     events = dict(stop_recording=False, exit_early=False, rerecord_episode=False)
+    stop_requested = False
 
     def stop(*_):
+        nonlocal stop_requested
+        stop_requested = True
         events["stop_recording"] = True
         events["exit_early"] = True
 
@@ -100,6 +76,18 @@ def record(cfg, command_port, observation_port):
                         )
                 else:
                     device.connect()
+            listener, keyboard_events = init_keyboard_listener(
+                reserved_keys=base_mapping.key_bindings.values()
+            )
+            if listener is not None:
+                stack.callback(listener.stop)
+            events = keyboard_events
+            # A process stop may arrive while devices or the listener are starting.
+            # Keep it latched when switching to the listener's shared event dictionary.
+            if stop_requested:
+                stop()
+            if events["stop_recording"]:
+                return
             features = hw_to_dataset_features(robot.action_features, ACTION)
             features.update(hw_to_dataset_features(robot.observation_features, OBS_STR))
             dataset = LeRobotDataset.create(
@@ -125,17 +113,32 @@ def record(cfg, command_port, observation_port):
                 display_data=False,
             )
             print("Recording ready: leader + keyboard, local dataset:", root, flush=True)
-            for episode in range(cfg["episodes"]):
-                if events["stop_recording"]:
-                    break
+            print("Controls: N/right = next, R/left = re-record, Q/Esc = finish", flush=True)
+            recorded_episodes = 0
+            while recorded_episodes < cfg["episodes"] and not events["stop_recording"]:
+                print(
+                    f"Recording episode {recorded_episodes + 1}/{cfg['episodes']}",
+                    flush=True,
+                )
                 record_loop(**common, dataset=dataset, control_time_s=cfg["episode_time_s"])
+                # Keep this episode pending through reset so R can still reject it.
+                if not events["stop_recording"] and (
+                    recorded_episodes + 1 < cfg["episodes"] or events["rerecord_episode"]
+                ):
+                    print("Reset scene; not recorded. N = ready, R = re-record, Q = finish", flush=True)
+                    record_loop(**common, control_time_s=cfg["reset_time_s"])
+                if events["rerecord_episode"]:
+                    dataset.clear_episode_buffer()
+                    events["rerecord_episode"] = False
+                    events["exit_early"] = False
+                    print("Discarded episode; retrying the same episode number", flush=True)
+                    continue
                 if dataset.has_pending_frames():
                     dataset.save_episode()
-                if events["stop_recording"]:
-                    break
-                if episode + 1 < cfg["episodes"]:
-                    print("Reset scene; this interval is not recorded", flush=True)
-                    record_loop(**common, control_time_s=cfg["reset_time_s"])
+                    recorded_episodes += 1
+                    print(f"Saved {recorded_episodes}/{cfg['episodes']} episodes", flush=True)
+                else:
+                    print("No frames recorded; empty episode does not count", flush=True)
     finally:
         if dataset is not None:
             dataset.finalize()
@@ -223,11 +226,14 @@ def policy(cfg, command_port, observation_port):
         raise ValueError("This runtime supports ACT deployment only")
     policy_config.pretrained_path = path
     policy_config.device = cfg["policy_device"]
+    cameras = make_camera_configs(cfg)
+    validate_policy_cameras(policy_config, cameras)
     robot = LeKiwiClientConfig(
         remote_ip="127.0.0.1",
         id=cfg["robot_id"],
         port_zmq_cmd=command_port,
         port_zmq_observations=observation_port,
+        cameras=cameras,
     )
     config = RolloutConfig(
         robot=robot,

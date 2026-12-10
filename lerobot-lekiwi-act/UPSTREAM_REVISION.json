@@ -1,0 +1,12 @@
+{
+  "repository": "https://github.com/huggingface/lerobot",
+  "ref": "main",
+  "commit": "7317d6a0d3891c3d338e7287a504b279045e3846",
+  "package_version": "0.7.1",
+  "snapshot_date": "2026-12-10",
+  "archive_url": "https://codeload.github.com/huggingface/lerobot/tar.gz/7317d6a0d3891c3d338e7287a504b279045e3846",
+  "archive_sha256": "041f7fe12f18b25fc43d1a1a9cd914022f5498d3f0f110cb8099e2c62c996668",
+  "scope": "Complete upstream archive snapshot, without Git history; upstream Git LFS pointers remain pointers.",
+  "local_changes_to_upstream_files": [],
+  "integration_guide": "../ros2_ws/UPGRADE_LEROBOT.md"
+}

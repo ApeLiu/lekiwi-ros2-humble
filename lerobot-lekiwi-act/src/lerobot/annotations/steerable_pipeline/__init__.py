@@ -28,4 +28,9 @@ from .config import AnnotationPipelineConfig
 from .validator import StagingValidator, ValidationReport
 from .writer import LanguageColumnsWriter
 
-__all__ = ["AnnotationPipelineConfig", "LanguageColumnsWriter", "StagingValidator", "ValidationReport"]
+__all__ = [
+    "AnnotationPipelineConfig",
+    "LanguageColumnsWriter",
+    "StagingValidator",
+    "ValidationReport",
+]

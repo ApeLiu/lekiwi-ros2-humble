@@ -33,14 +33,14 @@ from lerobot.utils.utils import init_logging
 FPS = 30
 DURATION_SEC = 60
 TASK_DESCRIPTION = "My task description"
-HF_MODEL_ID = "outputs/train/lekiwi_act/checkpoints/last/pretrained_model"
+HF_MODEL_ID = "<hf_username>/<model_repo_id>"
 
 
 def main():
     init_logging()
 
     # Robot: LeKiwi client — make sure lekiwi_host is already running on the robot.
-    robot_config = LeKiwiClientConfig(remote_ip="127.0.0.1", id="lekiwi")
+    robot_config = LeKiwiClientConfig(remote_ip="172.18.134.136", id="lekiwi")
 
     # Policy: load the pretrained config.  ``pretrained_path`` is read downstream
     # by ``build_rollout_context`` to reload the full model.

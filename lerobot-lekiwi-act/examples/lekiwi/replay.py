@@ -27,13 +27,13 @@ EPISODE_IDX = 0
 
 def main():
     # Initialize the robot config
-    robot_config = LeKiwiClientConfig(remote_ip="127.0.0.1", id="lekiwi")
+    robot_config = LeKiwiClientConfig(remote_ip="172.18.134.136", id="lekiwi")
 
     # Initialize the robot
     robot = LeKiwiClient(robot_config)
 
     # Fetch the dataset to replay
-    dataset = LeRobotDataset("local/lekiwi_demo", root="data/lekiwi_demo", episodes=[EPISODE_IDX])
+    dataset = LeRobotDataset("<hf_username>/<dataset_repo_id>", episodes=[EPISODE_IDX])
     actions = dataset.select_columns(ACTION)
 
     # Connect to the robot

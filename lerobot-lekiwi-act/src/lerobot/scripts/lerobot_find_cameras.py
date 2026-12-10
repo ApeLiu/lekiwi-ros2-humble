@@ -24,6 +24,7 @@ lerobot-find-cameras
 ```
 """
 
+# NOTE(Steven): RealSense can also be identified/opened as OpenCV cameras. If you know the camera is a RealSense, use the `lerobot-find-cameras realsense` flag to avoid confusion.
 # NOTE(Steven): macOS cameras sometimes report different FPS at init time, not an issue here as we don't specify FPS when opening the cameras, but the information displayed might not be truthful.
 
 import argparse
@@ -37,6 +38,7 @@ from PIL import Image
 
 from lerobot.cameras import Camera, ColorMode
 from lerobot.cameras.opencv import OpenCVCamera, OpenCVCameraConfig
+from lerobot.cameras.realsense import RealSenseCamera, RealSenseCameraConfig
 from lerobot.utils.utils import init_logging
 
 logger = logging.getLogger(__name__)
@@ -63,7 +65,25 @@ def find_all_opencv_cameras() -> list[dict[str, Any]]:
 
 
 def find_all_realsense_cameras() -> list[dict[str, Any]]:
-    return []
+    """
+    Finds all available RealSense cameras plugged into the system.
+
+    Returns:
+        A list of all available RealSense cameras with their metadata.
+    """
+    all_realsense_cameras_info: list[dict[str, Any]] = []
+    logger.info("Searching for RealSense cameras...")
+    try:
+        realsense_cameras = RealSenseCamera.find_cameras()
+        for cam_info in realsense_cameras:
+            all_realsense_cameras_info.append(cam_info)
+        logger.info(f"Found {len(realsense_cameras)} RealSense cameras.")
+    except ImportError:
+        logger.warning("Skipping RealSense camera search: pyrealsense2 library not found or not importable.")
+    except Exception as e:
+        logger.error(f"Error finding RealSense cameras: {e}")
+
+    return all_realsense_cameras_info
 
 
 def find_and_print_cameras(camera_type_filter: str | None = None) -> list[dict[str, Any]]:
@@ -91,7 +111,7 @@ def find_and_print_cameras(camera_type_filter: str | None = None) -> list[dict[s
         if camera_type_filter:
             logger.warning(f"No {camera_type_filter} cameras were detected.")
         else:
-            logger.warning("No OpenCV cameras were detected.")
+            logger.warning("No cameras (OpenCV or RealSense) were detected.")
     else:
         print("\n--- Detected Cameras ---")
         for i, cam_info in enumerate(all_cameras_info):
@@ -136,17 +156,32 @@ def create_camera_instance(cam_meta: dict[str, Any], *, warmup_s: int = 1) -> di
     cam_type = cam_meta.get("type")
     cam_id = cam_meta.get("id")
     instance: Camera | None = None
+
     logger.info(f"Preparing {cam_type} ID {cam_id} with default profile")
+
     if cam_id is None:
         logger.warning(f"Camera metadata of type {cam_type} has no 'id'. Skipping.")
         return None
+
     try:
         if cam_type == "OpenCV":
-            cv_config = OpenCVCameraConfig(index_or_path=cam_id, color_mode=ColorMode.RGB, warmup_s=warmup_s)
+            cv_config = OpenCVCameraConfig(
+                index_or_path=cam_id,
+                color_mode=ColorMode.RGB,
+                warmup_s=warmup_s,
+            )
             instance = OpenCVCamera(cv_config)
+        elif cam_type == "RealSense":
+            rs_config = RealSenseCameraConfig(
+                serial_number_or_name=cam_id,
+                color_mode=ColorMode.RGB,
+                warmup_s=warmup_s,
+            )
+            instance = RealSenseCamera(rs_config)
         else:
             logger.warning(f"Unknown camera type: {cam_type} for ID {cam_id}. Skipping.")
             return None
+
         logger.info(f"Connecting to {cam_type} camera: {cam_id}...")
         instance.connect(warmup=True)
         return {"instance": instance, "meta": cam_meta}
@@ -248,8 +283,8 @@ def main():
         type=str,
         nargs="?",
         default=None,
-        choices=["opencv"],
-        help="Capture from USB cameras through OpenCV.",
+        choices=["realsense", "opencv"],
+        help="Specify camera type to capture from (e.g., 'realsense', 'opencv'). Captures from all if omitted.",
     )
     parser.add_argument(
         "--output-dir",

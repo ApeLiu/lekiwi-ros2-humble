@@ -1,106 +1,51 @@
-# runtime.json 填写说明（接线后照着填）
+# runtime.json 填写说明：腕部单摄
 
-> 本文件只是**说明**，不是配置本体。真正生效的是同目录下的 `runtime.json`。
-> **为什么不能直接在 json 里写注释**：`runtime.json` 是标准 JSON，`start_host.py` 用 `json.loads` 读取，
-> 一旦加 `//` 或 `#` 注释就会解析失败、程序崩溃。所以这里单独说明。
->
-> 接好线、按下面 6 步测出实际值后，告诉我「接好了」，我帮你写回 `runtime.json`。
+配置本体是本目录的 `runtime.json`。JSON 不允许注释，修改时保留引号和逗号。真机运行路径继续使用 `/home/liushuo/Lekiwi`。
 
----
+## 相机与设备
 
-## 第 1 步：查车上串口（从臂+底盘那块板）
+| 字段 | 当前值 | 含义 |
+|---|---|---|
+| `robot_port` | `/dev/ttyACM0` | 车体机械臂和底盘电机串口 |
+| `leader_port` | `/dev/ttyACM1` | SO101 示教臂串口 |
+| `front_camera` | 空字符串 | 前置相机关闭 |
+| `wrist_camera` | `/dev/v4l/by-path/pci-0000:00:14.0-usb-0:4.3:1.0-video-index0` | 唯一腕部相机设备路径 |
+| `wrist_rotation` | `180` | 沿用原来这台相机的旋转方向；画面不正时按实际调整 |
+| `camera_warmup_s` | `20` | 相机预热秒数 |
+| `fps` | `25` | 采集与主控帧率 |
 
-```bash
-conda activate lerobot
-unset PYTHONPATH
-lerobot-find-port        # 提示时只拔插【车上】这块板，别动主臂那块
-```
+主控、采集与模型部署共用 `runtime/lekiwi_runtime_config.py` 构造相机参数，当前图像输出为 320×240、YUYV 采集。允许的旋转角度是 0、90、180、270。只用腕部相机时不需要填 `front_camera`。
 
-记下端口，例如 `/dev/ttyACM1`。
+在 `lerobot` Conda 环境中用 `lerobot-find-port`、`lerobot-find-cameras opencv` 和 `ls -l /dev/v4l/by-path/` 核实本机串口与摄像头路径。车体和示教臂都需要先完成电机设置与标定；标定 ID 与 `robot_id` / `leader_id` 保持一致。
 
-- 要填的字段：`robot_port`
-- 当前值：`/dev/ttyACM0`  ← 改成实测值
+## 采集条数与按键
 
----
+| 字段 | 当前值 | 含义 |
+|---|---|---|
+| `episodes` | `10` | 每次最多保存的有效演示条数 |
+| `episode_time_s` | `30.0` | 每条最长秒数 |
+| `reset_time_s` | `10.0` | 条间复位秒数，期间不录制 |
+| `task` | `实时遥操演示` | 应改成实际任务，如夹取方块 |
 
-## 第 2 步：查桌面主臂串口
+N/右箭头结束当前阶段并进入下一阶段；R/左箭头丢弃当前条重录，复位期间也有效；Q/Esc 结束会话并保存未丢弃的有效数据。重录与空段不计入条数。桌面键盘监听不可用的后台环境仍按时间自动分段，可用 ROS 停止服务结束。
 
-```bash
-lerobot-find-port        # 这次只拔插【主臂】那块板
-```
+## 数据与训练
 
-记下端口，例如 `/dev/ttyACM0`。
+| 字段 | 当前值 | 含义 |
+|---|---|---|
+| `dataset_repo_id` | `local/lekiwi_wrist_demo` | 新腕部数据集标识 |
+| `dataset_root` | `/home/liushuo/Lekiwi/data/lekiwi_wrist_demo` | 新数据目录，开始采集前应不存在 |
 
-- 要填的字段：`leader_port`
-- 当前值：`/dev/ttyACM1`  ← 改成实测值
-
----
-
-## 第 3 步：标定车上 9 个电机（必须做，否则起不来）
-
-```bash
-ls -l "$car_port"        # car_port 是第 1 步测出的车体端口
-lerobot-calibrate --robot.type=lekiwi --robot.port="$car_port" \
-  --robot.id=lekiwi --robot.cameras='{}'
-```
-
-- 标定成功标志：`Calibration saved to`
-- 生成的标定文件：`~/.cache/huggingface/lerobot/calibration/robots/lekiwi/`
-- 这一项**不涉及 json 字段**，但 `start_host.py` 会检查标定是否存在，缺了直接退出。
-
----
-
-## 第 4 步：查两路摄像头
+旧 `front` 数据保留不动。新采集使用 `observation.images.wrist`，不要直接把旧模型配置中的相机名称改掉后当作新模型使用。训练脚本从这份配置读取数据 ID 和目录，训练命令为：
 
 ```bash
-ls -l /dev/v4l/by-id /dev/v4l/by-path
-lerobot-find-cameras opencv    # 依次插车头、腕部，看抓图辨认
+bash /home/liushuo/Lekiwi/ros2_ws/scripts/train_act.sh
 ```
 
-| 摄像头 | 字段 | 当前值 | 改成实测值 |
-| --- | --- | --- | --- |
-| 车头（front） | `front_camera` | `/dev/video0` | 实测 `/dev/videoN` |
-| 腕部（wrist） | `wrist_camera` | `/dev/video2` | 实测 `/dev/videoN` |
+如使用自定义配置，设置 `LEKIWI_RUNTIME_CONFIG=/配置文件路径.json`；`--dataset.root` 和其他训练 CLI 参数仍可在命令后覆盖。默认模型输出 `/home/liushuo/Lekiwi/outputs/lekiwi_wrist_act`。训练总步数看 `--steps`，每批样本数看 `--batch_size`，它们与采集条数是不同参数。
 
-> 一个 USB 摄像头可能暴露多个 `/dev/videoN` 节点，以能产出正确画面的那个为准。
+## 部署与回位
 
----
+将 `policy_path` 填为真实训练结果的 `pretrained_model` 目录；`policy_device` 当前为 `cuda`，`policy_duration_s` 当前为 `60` 秒。模型的相机名称与尺寸必须与当前 `wrist` 配置一致。
 
-## 第 5 步：改任务名和录制目录
-
-| 字段 | 当前值 | 改成 |
-| --- | --- | --- |
-| `task` | `请修改为实际演示任务` | 真实任务名，如 `夹取红方块`（不填真名会报错退出） |
-| `dataset_root` | `/home/liushuo/Lekiwi/data/lekiwi_demo` | 每次录制换一个新目录（脚本要求该目录**不存在**） |
-
----
-
-## 第 6 步：其它字段（一般不用动，仅说明用途）
-
-| 字段 | 当前值 | 用途 / 什么时候改 |
-| --- | --- | --- |
-| `robot_id` | `lekiwi` | 车体标定身份，与第 3 步 `--robot.id` 保持一致即可 |
-| `leader_id` | `so101_leader` | 主臂标定身份，第 7 节已标定，保持不动 |
-| `front_rotation` | `180` | 车头画面旋转角度，若画面倒了再调 |
-| `wrist_rotation` | `90` | 腕部画面旋转角度，同上 |
-| `host_duration_s` | `3600` | host 连接时长（1 小时），够用 |
-| `max_relative_target_degrees` | `10.0` | 单步最大相对目标角（安全限幅） |
-| `fps` | `30` | 帧率 |
-| `episodes` | `2` | 录制条数 |
-| `episode_time_s` | `30.0` | 每条时长 |
-| `reset_time_s` | `10.0` | 复位间隔 |
-| `dataset_repo_id` | `local/lekiwi_demo` | 数据集标识 |
-| `policy_path` | `""` | ACT 模型路径（实时遥操用不到，先留空） |
-| `policy_device` | `cuda` | 策略推理设备 |
-| `policy_duration_s` | `60` | 策略运行时长 |
-
----
-
-## 接好线后怎么继续
-
-告诉我「接好了」，并把第 1、2、4 步测出的**串口号和摄像头号**发我，
-我帮你一次性写回 `runtime.json`，然后按下面的顺序往下走：
-
-1. 起实物链路：`ros2 launch lekiwi_ros2_bridge real.launch.py`
-2. 验收：`ros2 topic echo /lekiwi/status std_msgs/msg/String --once --no-daemon` 看 `host_connected: true`
-3. 遥操：`ros2 service call /lekiwi/use_record trigger` + `ros2 service call /lekiwi/start_recording trigger`
+正常到时结束只回机械臂/夹爪初始姿态，底盘三轴速度为 0；这表示停车，不会把底盘开回原来的位置。完整的采集/策略动作仍可包含非零底盘速度。急停、停止策略服务或切换控制来源会优先停止控制，不继续后台回位。

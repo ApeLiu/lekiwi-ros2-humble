@@ -7,10 +7,12 @@ import threading
 import time
 from queue import Queue
 
+import pytest
+
+rclpy = pytest.importorskip("rclpy", reason="Real ROS integration requires rclpy")
+
 import cv2
 import numpy as np
-import pytest
-import rclpy
 from rclpy.executors import SingleThreadedExecutor
 from rclpy.node import Node
 from rclpy.parameter import Parameter
@@ -25,14 +27,60 @@ from lekiwi_ros2_bridge.bridge_node import BridgeNode
 from lekiwi_ros2_bridge.core import POSITION_KEYS
 
 
-def free_port():
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
+PORT_PARAMETERS = [
+    "command_port",
+    "observation_port",
+    "record_command_port",
+    "record_observation_port",
+    "policy_command_port",
+    "policy_observation_port",
+    "teleop_command_port",
+    "teleop_observation_port",
+]
+
+
+def free_ports():
+    sockets = [socket.socket() for _ in PORT_PARAMETERS]
+    try:
+        for s in sockets:
+            s.bind(("127.0.0.1", 0))
+        return [s.getsockname()[1] for s in sockets]
+    finally:
+        for s in sockets:
+            s.close()
+
+
+@pytest.mark.parametrize("wrist_camera, expected_override, expected", [
+    ("/dev/wrist", None, {"wrist"}),
+    ("/dev/wrist", ["front", "wrist"], {"front", "wrist"}),
+    ("/dev/wrist", [], set()),
+    ("", ["wrist"], {"wrist"}),
+    ("", None, set()),
+])
+def test_camera_parameters_follow_effective_task_config_and_explicit_override(
+    tmp_path, wrist_camera, expected_override, expected,
+):
+    config_path = tmp_path / "wrist-only.json"
+    config_path.write_text(json.dumps({"front_camera": "", "wrist_camera": wrist_camera}))
+    parameters = [Parameter(n, value=v) for n, v in zip(PORT_PARAMETERS, free_ports())]
+    parameters.append(Parameter("task_config", value=str(config_path)))
+    if expected_override is not None:
+        parameters.append(Parameter("expected_cameras", Parameter.Type.STRING_ARRAY, expected_override))
+    rclpy.init()
+    bridge = None
+    try:
+        bridge = BridgeNode(parameter_overrides=parameters)
+        assert bridge.task_config == str(config_path)
+        assert bridge.expected_cameras == expected
+    finally:
+        if bridge is not None:
+            bridge.close()
+            bridge.destroy_node()
+        rclpy.shutdown()
 
 
 def test_ros_commands_images_timeout_and_estop():
-    ports = [free_port() for _ in range(6)]
+    ports = free_ports()
     stop = threading.Event()
     received = Queue()
     ready = threading.Event()
@@ -75,17 +123,10 @@ def test_ros_commands_images_timeout_and_estop():
         parameter_overrides=[
             Parameter(n, value=v)
             for n, v in zip(
-                [
-                    "command_port",
-                    "observation_port",
-                    "record_command_port",
-                    "record_observation_port",
-                    "policy_command_port",
-                    "policy_observation_port",
-                ],
+                PORT_PARAMETERS,
                 ports,
             )
-        ]
+        ] + [Parameter("expected_cameras", value=["front", "wrist"])]
     )
     probe = Node("lekiwi_integration_probe")
     executor = SingleThreadedExecutor()

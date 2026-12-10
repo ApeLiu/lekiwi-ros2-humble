@@ -3,12 +3,12 @@
 import json
 import math
 import time
-from pathlib import Path
 
 import cv2
 import numpy as np
 import rclpy
 from geometry_msgs.msg import Twist, TwistStamped
+from rcl_interfaces.msg import ParameterDescriptor
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import Image, JointState
@@ -16,30 +16,27 @@ from std_msgs.msg import Float64, String
 from std_srvs.srv import SetBool, Trigger
 
 from .core import Controller, JOINTS, POSITION_KEYS, parse_header
+from .configuration import expected_cameras_from_config, validate_expected_cameras
 from .transport import Transport
 from .tasks import TaskManager
-
-
-def _expected_cameras_from_config(config_path: str) -> list[str]:
-    """Derive the expected camera names from runtime.json.
-
-    A camera is only expected when its path is non-empty, so disabling a camera
-    (empty string) in runtime.json automatically drops it from the host handshake.
-    """
-    try:
-        cfg = json.loads(Path(config_path).read_text())
-    except (OSError, ValueError):
-        return ["front", "wrist"]
-    return [
-        name
-        for name in ("front", "wrist")
-        if cfg.get(f"{name}_camera")
-    ]
 
 
 class BridgeNode(Node):
     def __init__(self, **kwargs):
         super().__init__("lekiwi_bridge", **kwargs)
+        # Resolve launch/CLI overrides before deriving dependent camera defaults.
+        task_config = self.declare_parameter(
+            "task_config", "/home/liushuo/Lekiwi/ros2_ws/config/runtime.json"
+        ).value
+        # Humble infers [] as BYTE_ARRAY. Permit empty/nonempty overrides only
+        # for this parameter, then enforce its actual string-array contract.
+        self.expected_cameras = validate_expected_cameras(
+            self.declare_parameter(
+                "expected_cameras",
+                expected_cameras_from_config(task_config),
+                descriptor=ParameterDescriptor(dynamic_typing=True),
+            ).value
+        )
         defaults = dict(
             host="127.0.0.1",
             command_port=5555,
@@ -55,19 +52,13 @@ class BridgeNode(Node):
             observation_timeout=0.5,
             max_linear=0.3,
             max_angular_deg=90.0,
-            # Expected camera names are derived from runtime.json (an empty
-            # front_camera/wrist_camera means that camera is disabled, so it is
-            # not expected). Override via launch args only if you really need to.
-            expected_cameras=_expected_cameras_from_config(
-                "/home/liushuo/Lekiwi/ros2_ws/config/runtime.json"
-            ),
-            task_config="/home/liushuo/Lekiwi/ros2_ws/config/runtime.json",
             allow_tasks=False,
             task_python="/home/liushuo/miniconda3/envs/lerobot/bin/python",
             task_runner="/home/liushuo/Lekiwi/ros2_ws/runtime/task_runner.py",
             task_log_dir="/home/liushuo/Lekiwi/logs/tasks",
         )
-        values = {k: self.declare_parameter(k, v).value for k, v in defaults.items()}
+        values = {"task_config": task_config}
+        values.update({k: self.declare_parameter(k, v).value for k, v in defaults.items()})
         self.controller = Controller(
             **{
                 k: values[k]
@@ -92,7 +83,6 @@ class BridgeNode(Node):
                 )
             }
         )
-        self.expected_cameras = set(values["expected_cameras"])
         self.tasks = TaskManager(
             values["task_python"],
             values["task_runner"],

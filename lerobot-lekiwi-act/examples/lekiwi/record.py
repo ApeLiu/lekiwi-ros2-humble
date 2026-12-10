@@ -15,11 +15,12 @@
 # limitations under the License.
 
 from lerobot.datasets import LeRobotDataset
-from lerobot.processor import make_default_processors
+from lerobot.processor import KeyboardToBaseActionProcessorStep, make_default_processors
 from lerobot.robots.lekiwi import LeKiwiClient, LeKiwiClientConfig
 from lerobot.scripts.lerobot_record import record_loop
+from lerobot.teleoperators.composite import CompositeTeleoperator
 from lerobot.teleoperators.keyboard import KeyboardTeleop, KeyboardTeleopConfig
-from lerobot.teleoperators.so_leader import SO101Leader, SO101LeaderConfig
+from lerobot.teleoperators.so_leader import SO100Leader, SO100LeaderConfig
 from lerobot.utils.constants import ACTION, OBS_STR
 from lerobot.utils.feature_utils import hw_to_dataset_features
 from lerobot.utils.keyboard_input import init_keyboard_listener
@@ -31,20 +32,18 @@ FPS = 30
 EPISODE_TIME_SEC = 30
 RESET_TIME_SEC = 10
 TASK_DESCRIPTION = "My task description"
-PUSH_TO_HUB = False  # Local recording by default.
-HF_REPO_ID = "local/lekiwi_demo"
-DATASET_ROOT = "data/lekiwi_demo"
+HF_REPO_ID = "<hf_username>/<dataset_repo_id>"
 
 
 def main():
     # Create the robot and teleoperator configurations
-    robot_config = LeKiwiClientConfig(remote_ip="127.0.0.1", id="lekiwi")
-    leader_arm_config = SO101LeaderConfig(port="/dev/tty.usbmodem585A0077581", id="so101_leader")
+    robot_config = LeKiwiClientConfig(remote_ip="172.18.134.136", id="lekiwi")
+    leader_arm_config = SO100LeaderConfig(port="/dev/tty.usbmodem585A0077581", id="my_awesome_leader_arm")
     keyboard_config = KeyboardTeleopConfig()
 
     # Initialize the robot and teleoperator
     robot = LeKiwiClient(robot_config)
-    leader_arm = SO101Leader(leader_arm_config)
+    leader_arm = SO100Leader(leader_arm_config)
     keyboard = KeyboardTeleop(keyboard_config)
 
     # Configure the dataset features
@@ -55,7 +54,6 @@ def main():
     # Create the dataset
     dataset = LeRobotDataset.create(
         repo_id=HF_REPO_ID,
-        root=DATASET_ROOT,
         fps=FPS,
         features=dataset_features,
         robot_type=robot.name,
@@ -77,8 +75,11 @@ def main():
         if not robot.is_connected or not leader_arm.is_connected or not keyboard.is_connected:
             raise ValueError("Robot or teleop is not connected!")
 
+        teleop = CompositeTeleoperator(
+            [(keyboard, ""), (leader_arm, "arm_")], mapping=KeyboardToBaseActionProcessorStep()
+        )
         teleop_action_processor, robot_action_processor, robot_observation_processor = (
-            make_default_processors()
+            make_default_processors(teleop, robot)
         )
 
         print("Starting record loop...")
@@ -95,7 +96,7 @@ def main():
                 robot_action_processor=robot_action_processor,
                 robot_observation_processor=robot_observation_processor,
                 dataset=dataset,
-                teleop=[leader_arm, keyboard],
+                teleop=teleop,
                 control_time_s=EPISODE_TIME_SEC,
                 single_task=TASK_DESCRIPTION,
                 display_data=True,
@@ -113,7 +114,7 @@ def main():
                     teleop_action_processor=teleop_action_processor,
                     robot_action_processor=robot_action_processor,
                     robot_observation_processor=robot_observation_processor,
-                    teleop=[leader_arm, keyboard],
+                    teleop=teleop,
                     control_time_s=RESET_TIME_SEC,
                     single_task=TASK_DESCRIPTION,
                     display_data=True,
@@ -138,8 +139,7 @@ def main():
         listener.stop()
 
         dataset.finalize()
-        if PUSH_TO_HUB:
-            dataset.push_to_hub()
+        dataset.push_to_hub()
 
 
 if __name__ == "__main__":

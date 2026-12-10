@@ -26,13 +26,76 @@ logger = logging.getLogger(__name__)
 
 
 def make_robot_from_config(config: RobotConfig) -> Robot:
-    from .lekiwi import LeKiwi, LeKiwiClient
+    # TODO(Steven): Consider just using the make_device_from_device_class for all types
+    if config.type == "sim":
+        from .sim_robot import SimRobot
 
-    if config.type == "lekiwi":
+        return SimRobot(config)
+    elif config.type == "koch_follower":
+        from .koch_follower import KochFollower
+
+        return KochFollower(config)
+    elif config.type == "omx_follower":
+        from .omx_follower import OmxFollower
+
+        return OmxFollower(config)
+    elif config.type == "so100_follower":
+        from .so_follower import SO100Follower
+
+        return SO100Follower(config)
+    elif config.type == "so101_follower":
+        from .so_follower import SO101Follower
+
+        return SO101Follower(config)
+    elif config.type == "lekiwi":
+        from .lekiwi import LeKiwi
+
         return LeKiwi(config)
-    if config.type == "lekiwi_client":
-        return LeKiwiClient(config)
-    raise ValueError(f"This export supports lekiwi/lekiwi_client, got {config.type!r}")
+    elif config.type == "hope_jr_hand":
+        from .hope_jr import HopeJrHand
+
+        return HopeJrHand(config)
+    elif config.type == "hope_jr_arm":
+        from .hope_jr import HopeJrArm
+
+        return HopeJrArm(config)
+    elif config.type == "bi_so_follower":
+        from .bi_so_follower import BiSOFollower
+
+        return BiSOFollower(config)
+    elif config.type == "openarm_follower":
+        from .openarm_follower import OpenArmFollower
+
+        return OpenArmFollower(config)
+    elif config.type == "bi_openarm_follower":
+        from .bi_openarm_follower import BiOpenArmFollower
+
+        return BiOpenArmFollower(config)
+    elif config.type == "bi_yam_follower":
+        from .bi_yam_follower import BiYamFollower
+
+        return BiYamFollower(config)
+    elif config.type == "yam_follower":
+        from .yam_follower import YamFollower
+
+        return YamFollower(config)
+    elif config.type == "rebot_b601_follower":
+        from .rebot_b601_follower import RebotB601Follower
+
+        return RebotB601Follower(config)
+    elif config.type == "bi_rebot_b601_follower":
+        from .bi_rebot_b601_follower import BiRebotB601Follower
+
+        return BiRebotB601Follower(config)
+    elif config.type == "mock_robot":
+        from tests.mocks.mock_robot import MockRobot
+
+        return MockRobot(config)
+    else:
+        try:
+            return cast(Robot, make_device_from_device_class(config))
+        except Exception as e:
+            raise ValueError(f"Error creating robot with config {config}: {e}") from e
 
 
 # A sim robot is imported where it is used, as in make_robot_from_config: it pulls the env configs.

@@ -1,124 +1,201 @@
-# LeKiwi + ACT 精简版
+<p align="center">
+  <img alt="LeRobot, Hugging Face Robotics Library" src="./media/readme/lerobot-logo-thumbnail.png" width="100%">
+</p>
 
-这是从你本机 Hugging Face LeRobot 官方源码导出的独立副本，目标是 **LeKiwi + SO-101 主臂遥操作 → 采集数据 → ACT 训练 → 模型部署**。原始 `lerobot`、两个 ROS2 仓库均保留。
+<div align="center">
 
-来源：`huggingface/lerobot`，版本 `0.7.1`，提交 `e6ffde60312365c5452c46189a26872483943154`。本副本有明确裁剪及少量配置调整，不是上游发行包。保留 Apache-2.0 许可证。完整文件清单见 `裁剪清单.json`。
+[![Tests](https://github.com/huggingface/lerobot/actions/workflows/latest_deps_tests.yml/badge.svg?branch=main)](https://github.com/huggingface/lerobot/actions/workflows/latest_deps_tests.yml?query=branch%3Amain)
+[![Tests](https://github.com/huggingface/lerobot/actions/workflows/docker_publish.yml/badge.svg?branch=main)](https://github.com/huggingface/lerobot/actions/workflows/docker_publish.yml?query=branch%3Amain)
+[![Python versions](https://img.shields.io/pypi/pyversions/lerobot)](https://www.python.org/downloads/)
+[![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](https://github.com/huggingface/lerobot/blob/main/LICENSE)
+[![Status](https://img.shields.io/pypi/status/lerobot)](https://pypi.org/project/lerobot/)
+[![Version](https://img.shields.io/pypi/v/lerobot)](https://pypi.org/project/lerobot/)
+[![Contributor Covenant](https://img.shields.io/badge/Contributor%20Covenant-v2.1-ff69b4.svg)](https://github.com/huggingface/lerobot/blob/main/CODE_OF_CONDUCT.md)
+[![Discord](https://img.shields.io/badge/Discord-Join_Us-5865F2?style=flat&logo=discord&logoColor=white)](https://discord.gg/s3KuuzsPFb)
 
-## 保留的功能
+</div>
 
-- LeKiwi 三轮底盘、车上机械臂、Feetech 电机驱动和标定。
-- SO-101/SO-100 主臂、键盘遥操作、OpenCV USB 摄像头。
-- LeRobot 数据集录制、视频编码、读取、回放、编辑和可视化。
-- ACT 的配置、模型、预处理、训练、优化器、恢复训练、检查点保存和实机部署。
-- 原版训练/部署所依赖的公共模块，包括配置、归一化、分布式工具、环境接口、通信、日志及数据处理。
+**LeRobot** aims to provide models, datasets, and tools for real-world robotics in PyTorch. The goal is to lower the barrier to entry so that everyone can contribute to and benefit from shared datasets and pretrained models.
 
-已移除其他策略模型、其他实体机器人、其他相机/电机驱动、无关示例、上游完整测试/文档/CI 和 `.git` 历史。`policies/rtc` 是动作块执行的公共代码，不是额外训练模型。`robots/sim_robot`、`envs`、`sim` 等是上游训练/部署入口导入的共享接口，因此保留其依赖；这不表示复现小车需要安装模拟器、雷达或 ROS2。奖励模型实现已移除。
+🤗 A hardware-agnostic, Python-native interface that standardizes control across diverse platforms, from low-cost arms (SO-100) to humanoids.
 
-## 1. 安装
+🤗 A standardized, scalable LeRobotDataset format (Parquet + MP4 or images) hosted on the Hugging Face Hub, enabling efficient storage, streaming and visualization of massive robotic datasets.
 
-本次下载的源码要求 **Python 3.12 或以上**，建议 Python 3.12。不要把旧教程的 Python 3.10 / ROS2 Humble Python 环境直接混入此环境。安装 FFmpeg，用于视频编码/解码；Ubuntu 可用 `sudo apt install ffmpeg`，macOS 可用 `brew install ffmpeg`。
+🤗 State-of-the-art policies that have been shown to transfer to the real-world ready for training and deployment.
 
-在本目录建立独立环境：
+🤗 Comprehensive support for the open-source ecosystem to democratize physical AI.
 
-```bash
-uv venv --python 3.12
-source .venv/bin/activate
-uv pip install -e ".[lekiwi,core_scripts,training]"
-```
+## Quick Start
 
-也可以使用 Python 3.12 的 `venv` 和 `python -m pip install -e ".[lekiwi,core_scripts,training]"`。安装 CUDA 版本 PyTorch 时按你的训练电脑/GPU 配置选择对应 wheel。本副本没有沿用上游 `uv.lock`，因为裁剪后它已不匹配；不要使用 `--locked` 安装。
-
-## 2. 电脑直接当主控
-
-接线：小车的舵机总线转 USB 板接电脑，主臂接另一块转 USB 板，摄像头接电脑。主控程序也在这台电脑运行，通过 `127.0.0.1` 与遥操作/采集客户端通信。保留 host/client 结构就可以不买树莓派。电机仍需合适的独立电源，USB 主要负责通信。
-
-先查看端口和摄像头：
+LeRobot can be installed directly from PyPI.
 
 ```bash
-lerobot-find-port
-lerobot-find-cameras opencv
+pip install lerobot
+lerobot-info
 ```
 
-电机 ID 设置和标定入口均保留：`lerobot-setup-motors`、`lerobot-calibrate`。先按官方 LeKiwi 的电机接线、ID 和安装要求完成设置，再运行遥操作。主臂应使用 `--teleop.type=so101_leader`；车体使用 `--robot.type=lekiwi`。`--help` 可以查看配置项。
+The base install is lightweight. Add the extras you need, for example `pip install 'lerobot[dataset]'` to load datasets, `'lerobot[training]'` to train policies, or `'lerobot[core_scripts,feetech]'` to record with an SO-101 arm.
 
-启动主控的示意命令（把串口改成实际值）：
+> [!IMPORTANT]
+> For detailed installation guide, please see the [Installation Documentation](https://huggingface.co/docs/lerobot/installation).
 
-```bash
-python -m lerobot.robots.lekiwi.lekiwi_host \
-  --robot.id=lekiwi \
-  --robot.port=/dev/ttyACM0 \
-  --host.connection_time_s=3600
+## Robots & Control
+
+<div align="center">
+  <img src="./media/readme/robots_control_video.webp" width="640px" alt="Reachy 2 Demo">
+</div>
+
+LeRobot provides a unified `Robot` class interface that decouples control logic from hardware specifics. It supports a wide range of robots and teleoperation devices.
+
+```python
+from lerobot.robots.myrobot import MyRobot
+
+# Connect to a robot
+robot = MyRobot(config=...)
+robot.connect()
+
+# Read observation and send action
+obs = robot.get_observation()
+action = model.select_action(obs)
+robot.send_action(action)
 ```
 
-`src/lerobot/robots/lekiwi/config_lekiwi.py` 中的摄像头默认为 Linux 的 `/dev/video0` 和 `/dev/video2`。如果用 Mac，要改成实际摄像头索引，例如 `index_or_path=0` 和 `index_or_path=1`，并确认分辨率/旋转参数。不要照搬 Linux 串口名到 Mac。上面的 host 默认只运行 30 秒，因此示例显式延长到一小时。
+**Supported Hardware:** SO101, OpenARM, LeKiwi, Unitree G1, reBot B601, Koch, HopeJR, OMX, EarthRover, Gamepads, Keyboards, Phones and more.
 
-## 3. 遥操作和采集
+While these devices are natively integrated into the LeRobot codebase, the library is designed to be extensible. You can easily implement the Robot interface to utilize LeRobot's data collection, training, and visualization tools for your own custom robot.
 
-编辑 `examples/lekiwi/teleoperate.py`、`record.py` 内的主臂串口，使用标定时相同的 ID。客户端默认已改为 `127.0.0.1`；将来买树莓派时可改为它的 IP。
+For detailed hardware setup guides, see the [Hardware Documentation](https://huggingface.co/docs/lerobot/integrate_hardware).
 
-```bash
-python examples/lekiwi/teleoperate.py
-python examples/lekiwi/record.py
+## LeRobot Dataset
+
+To solve the data fragmentation problem in robotics, we utilize the **LeRobotDataset** format.
+
+- **Structure:** Synchronized MP4 videos (or images) for vision and Parquet files for state/action data.
+- **HF Hub Integration:** Explore thousands of robotics datasets on the [Hugging Face Hub](https://huggingface.co/lerobot).
+- **Tools:** Seamlessly delete episodes, split by indices/fractions, add/remove features, and merge multiple datasets.
+
+```python
+from lerobot.datasets.lerobot_dataset import LeRobotDataset
+
+# Load a dataset from the Hub
+dataset = LeRobotDataset("lerobot/aloha_mobile_cabinet")
+
+# Access data (automatically handles video decoding)
+episode_index=0
+print(f"{dataset[episode_index]['action'].shape=}\n")
 ```
 
-这两条命令应分别运行，采集程序本身已经包含遥操作。键盘控制底盘，SO-101 主臂控制车上的机械臂。录制前修改任务描述、时长、episode 数量；录制示例默认只保存到本地，`PUSH_TO_HUB=False`。如果再次录制到同一个已存在目录，请换一个数据目录/名称，或使用支持 resume 的正式录制入口。
+Learn more about it in the [LeRobotDataset Documentation](https://huggingface.co/docs/lerobot/lerobot-dataset-v3).
 
-## 4. ACT 训练
+## SoTA Models
 
-数据集示例使用 `local/lekiwi_demo` 和 `data/lekiwi_demo`，两者要与录制脚本一致。以下命令使用本地数据，关闭 Hub 上传和模拟环境评估：
+LeRobot implements state-of-the-art policies in pure PyTorch, covering Imitation Learning, Reinforcement Learning, Vision-Language-Action (VLA) models, World Models, and Reward Models, with more coming soon. It also provides you with the tools to instrument and inspect your training process.
+
+<p align="center">
+  <img alt="Gr00t Architecture" src="./media/readme/VLA_architecture.jpg" width="640px">
+</p>
+
+Training a policy is as simple as running a script configuration:
 
 ```bash
 lerobot-train \
-  --dataset.repo_id=local/lekiwi_demo \
-  --dataset.root=data/lekiwi_demo \
   --policy.type=act \
-  --policy.device=cpu \
-  --policy.push_to_hub=false \
-  --output_dir=outputs/train/lekiwi_act \
-  --job_name=lekiwi_act \
-  --batch_size=8 \
-  --steps=100000 \
-  --env_eval_freq=0
+  --dataset.repo_id=lerobot/aloha_mobile_cabinet \
+  --policy.push_to_hub=false
 ```
 
-CPU 可用于确认流程；正式训练通常使用有 NVIDIA GPU 的电脑，把 `--policy.device=cpu` 改为 `cuda`。Mac 可根据 PyTorch 支持情况尝试 `mps`。默认 ACT 视觉骨干可能下载 ImageNet 权重，离线或只验证流程时可加 `--policy.pretrained_backbone_weights=null`。不要为了示例而把训练步数当作效果保证。
+| Category                   | Models                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| -------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Imitation Learning**     | [ACT](./docs/source/policy_act_README.md), [Diffusion](./docs/source/policy_diffusion_README.md), [VQ-BeT](./docs/source/policy_vqbet_README.md), [Multitask DiT Policy](./docs/source/policy_multi_task_dit_README.md)                                                                                                                                                                                                                                                                                                                                                                                                 |
+| **Reinforcement Learning** | [HIL-SERL](./docs/source/hilserl.mdx), [TDMPC](./docs/source/policy_tdmpc_README.md) & QC-FQL (coming soon)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| **VLAs Models**            | [Pi0](./docs/source/pi0.mdx), [Pi0Fast](./docs/source/pi0fast.mdx), [Pi0.5](./docs/source/pi05.mdx), [OpenGalaxea G0.5](./docs/source/g05.mdx), [FineART-VLA](./docs/source/fineart_vla.mdx), [GR00T N1.7](./docs/source/policy_groot_README.md), [SmolVLA](./docs/source/policy_smolvla_README.md), [XVLA](./docs/source/xvla.mdx), [EO-1](./docs/source/eo1.mdx), [MolmoAct2](./docs/source/molmoact2.mdx), [LingBot-VLA 2.0](./docs/source/lingbot_vla_v2.mdx), [WALL-OSS](./docs/source/walloss.mdx), [Wall-OSS-0.5](./docs/source/wall_oss_05.mdx), [EVO1](./docs/source/evo1.mdx), [DM05](./docs/source/dm05.mdx) |
+| **World Models**           | [VLA-JEPA](./docs/source/vla_jepa.mdx), [LingBot-VA](./docs/source/lingbot_va.mdx), [FastWAM](./docs/source/fastwam.mdx), [Long-WAM](./docs/source/longwam.mdx), [LaWAM](./docs/source/lawam.mdx), [FLUX 3 Action](./docs/source/flux3.mdx), [Cosmos3](./docs/source/cosmos3.mdx), [Praxis-1](./docs/source/praxis.mdx)                                                                                                                                                                                                                                                                                                 |
+| **Reward Models**          | [SARM](./docs/source/sarm.mdx), [TOPReward](./docs/source/topreward.mdx), [Robometer](./docs/source/robometer.mdx)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 
-恢复训练示意：
+Similarly to the hardware, you can easily implement your own policy & leverage LeRobot's data collection, training, and visualization tools, and share your model to the HF Hub.
+
+For detailed policy setup guides, see the [Policy Documentation](https://huggingface.co/docs/lerobot/bring_your_own_policies). For GPU/RAM requirements and expected training time per policy, see the [Compute Hardware Guide](https://huggingface.co/docs/lerobot/hardware_guide).
+
+## Inference & Evaluation
+
+Evaluate your policies in simulation with `lerobot-eval`. LeRobot supports standard benchmarks like **LIBERO**, **MetaWorld** and more to come. To run a trained policy on a real robot, use `lerobot-rollout` (see the [Policy Deployment Documentation](https://huggingface.co/docs/lerobot/inference)).
 
 ```bash
-lerobot-train \
-  --config_path=outputs/train/lekiwi_act/checkpoints/last/pretrained_model/train_config.json \
-  --resume=true
+# Evaluate a policy on the LIBERO benchmark
+lerobot-eval \
+  --policy.path=lerobot/pi0_libero_finetuned \
+  --env.type=libero \
+  --env.task=libero_object \
+  --eval.n_episodes=10
 ```
 
-以你实际生成的 `train_config.json` 路径为准，恢复时需要保留完整检查点目录，包括优化器等训练状态。
+Learn how to implement your own simulation environment or benchmark and distribute it from the HF Hub by following the [EnvHub Documentation](https://huggingface.co/docs/lerobot/envhub).
 
-## 5. 回放和部署
+### Third-Party Hardware
 
-回放数据：编辑 `examples/lekiwi/replay.py` 的数据路径和 episode 后运行：
+Beyond the natively supported hardware, the community maintains a growing ecosystem of plugins for other robots, teleoperators, cameras, and sensors - UFACTORY xArm, Universal Robots UR5e, Franka, AgileX Piper, Trossen WidowX, ARX5, I2RT YAM, GELLO, SpaceMouse, Meta Quest, ROS 2 bridges, tactile and depth cameras, and more.
+
+Plugins are auto-discovered by package name: LeRobot imports any installed package prefixed with `lerobot_robot_`, `lerobot_teleoperator_`, or `lerobot_camera_`. Install one and use the `type` it registers straight from the CLI:
 
 ```bash
-python examples/lekiwi/replay.py
+pip install lerobot_robot_<name> lerobot_teleoperator_<name>
+
+lerobot-record \
+  --robot.type=<robot_name> \
+  --teleop.type=<teleoperator_name> \
+  --dataset.repo_id=${HF_USER}/my-dataset
 ```
 
-部署 ACT：先启动 host，编辑 `examples/lekiwi/rollout.py` 的模型路径、任务、运行时间，然后运行：
+Browse the full list in the [Third-Party Robots & Teleoperators](https://huggingface.co/docs/lerobot/main/third_party_robots) and [Third-Party Cameras & Sensors](https://huggingface.co/docs/lerobot/main/third_party_sensors) documentation.
 
-```bash
-python examples/lekiwi/rollout.py
+## Resources
+
+- **[Documentation](https://huggingface.co/docs/lerobot/index):** The complete guide to tutorials & API.
+- **[Chinese Tutorials: LeRobot+SO-ARM101中文教程-同济子豪兄](https://zihao-ai.feishu.cn/wiki/space/7589642043471924447)** Detailed doc for assembling, teleoperate, dataset, train, deploy. Verified by Seed Studio and 5 global hackathon players.
+- **[Discord](https://discord.gg/s3KuuzsPFb):** Join the `LeRobot` server to discuss with the community.
+- **[X](https://x.com/LeRobotHF):** Follow us on X to stay up-to-date with the latest developments.
+- **[Robot Learning Tutorial](https://huggingface.co/spaces/lerobot/robot-learning-tutorial):** A free, hands-on course to learn robot learning using LeRobot.
+- **[T-Shirt Folding Experiment](https://huggingface.co/spaces/lerobot/robot-folding):** An end-to-end demonstration of folding t-shirts with LeRobot.
+- **[LeLab](https://github.com/huggingface/leLab):** A web interface for LeRobot — teleoperate, calibrate, record datasets, replay, and train your SO arm from the browser, no CLI required.
+
+## Citation
+
+If you use LeRobot in your project, please cite the GitHub repository to acknowledge the ongoing development and contributors:
+
+```bibtex
+@misc{cadene2024lerobot,
+    author = {Cadene, Remi and Alibert, Simon and Soare, Alexander and Gallouedec, Quentin and Zouitine, Adil and Palma, Steven and Kooijmans, Pepijn and Aractingi, Michel and Shukor, Mustafa and Aubakirova, Dana and Russi, Martino and Capuano, Francesco and Pascal, Caroline and Choghari, Jade and Meftah, Khalil and Ellerbach, Maxime and Moss, Jess and Wolf, Thomas},
+    title = {LeRobot: State-of-the-art Machine Learning for Real-World Robotics in Pytorch},
+    howpublished = "\url{https://github.com/huggingface/lerobot}",
+    year = {2024}
+}
 ```
 
-模型路径指向训练输出里的 `pretrained_model` 目录。正式 `lerobot-rollout` 入口也已保留，示例采用同步推理；推理期间电脑通过 host 控制小车。回放和部署都会产生真实动作，先完成接线、标定和摄像头配置。
+If you are referencing our research or the academic paper, please also cite our ICLR publication:
 
-## 文件怎么找
+<details>
+<summary><b>ICLR 2026 Paper</b></summary>
 
-| 位置 | 用途 |
-|---|---|
-| `examples/lekiwi/` | 最先看的遥操作、录制、回放、部署示例 |
-| `src/lerobot/robots/lekiwi/` | 小车控制、三轮运动学、host/client |
-| `src/lerobot/teleoperators/so_leader/` | SO-101/SO-100 主臂 |
-| `src/lerobot/policies/act/` | 原版 ACT 模型、配置和预处理 |
-| `src/lerobot/scripts/lerobot_train.py` | 训练入口 |
-| `src/lerobot/datasets/` | 数据集读写、视频及统计 |
-| `src/lerobot/motors/motors_bus.py` | 舵机总线和 rustypot 驱动接口 |
+```bibtex
+@inproceedings{cadenelerobot,
+  title={LeRobot: An Open-Source Library for End-to-End Robot Learning},
+  author={Cadene, Remi and Alibert, Simon and Capuano, Francesco and Aractingi, Michel and Zouitine, Adil and Kooijmans, Pepijn and Choghari, Jade and Russi, Martino and Pascal, Caroline and Palma, Steven and Shukor, Mustafa and Moss, Jess and Soare, Alexander and Aubakirova, Dana and Lhoest, Quentin and Gallou\'edec, Quentin and Wolf, Thomas},
+  booktitle={The Fourteenth International Conference on Learning Representations},
+  year={2026},
+  url={https://arxiv.org/abs/2602.22818}
+}
+```
 
-其余公共目录是这些入口的依赖，不应继续按名称直接删除。验证结果和未验证项目见 `验证说明.md`。
+</details>
+
+## Contribute
+
+We welcome contributions from everyone in the community! To get started, please read our [CONTRIBUTING.md](https://github.com/huggingface/lerobot/blob/main/CONTRIBUTING.md) guide. Whether you're adding a new feature, improving documentation, or fixing a bug, your help and feedback are invaluable. We're incredibly excited about the future of open-source robotics and can't wait to work with you on what's next—thank you for your support!
+
+<p align="center">
+  <img alt="SO101 Video" src="./media/readme/so100_video.webp" width="640px">
+</p>
+
+<div align="center">
+<sub>Built by the <a href="https://huggingface.co/lerobot">LeRobot</a> team at <a href="https://huggingface.co">Hugging Face</a> with ❤️</sub>
+</div>

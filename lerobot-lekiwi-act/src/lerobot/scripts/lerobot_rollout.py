@@ -170,8 +170,28 @@ from collections.abc import Callable
 from typing import cast
 
 from lerobot.cameras.opencv import OpenCVCameraConfig  # noqa: F401
+from lerobot.cameras.realsense import RealSenseCameraConfig  # noqa: F401
+from lerobot.cameras.zmq import ZMQCameraConfig  # noqa: F401
 from lerobot.configs import parser
-from lerobot.robots import Robot, RobotConfig, lekiwi, sim_robot
+from lerobot.robots import (  # noqa: F401
+    Robot,
+    RobotConfig,
+    bi_openarm_follower,
+    bi_rebot_b601_follower,
+    bi_so_follower,
+    bi_yam_follower,
+    earthrover_mini_plus,
+    hope_jr,
+    koch_follower,
+    lekiwi,
+    omx_follower,
+    openarm_follower,
+    rebot_b601_follower,
+    sim_robot,
+    so_follower,
+    unitree_g1 as unitree_g1_robot,
+    yam_follower,
+)
 from lerobot.rollout import (
     InteractiveSession,
     LinkedEvent,
@@ -179,9 +199,28 @@ from lerobot.rollout import (
     build_rollout_context,
     create_strategy,
 )
-from lerobot.teleoperators import Teleoperator, TeleoperatorConfig, so_leader
-from lerobot.utils import init_logging, register_third_party_plugins
+from lerobot.teleoperators import (  # noqa: F401
+    Teleoperator,
+    TeleoperatorConfig,
+    bi_openarm_leader,
+    bi_openarm_mini,
+    bi_rebot_102_leader,
+    bi_so_leader,
+    composite,
+    gamepad,
+    homunculus,
+    keyboard,
+    koch_leader,
+    omx_leader,
+    openarm_leader,
+    openarm_mini,
+    rebot_102_leader,
+    so_leader,
+    unitree_g1,
+)
+from lerobot.utils.import_utils import register_third_party_plugins
 from lerobot.utils.process import ProcessSignalHandler
+from lerobot.utils.utils import init_logging
 from lerobot.utils.visualization_utils import init_visualization, shutdown_visualization
 
 logger = logging.getLogger(__name__)

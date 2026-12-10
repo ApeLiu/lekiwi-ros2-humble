@@ -114,6 +114,10 @@ class Controller:
         ):
             return False
         try:
+            # Official policy teardown homes only the six arm positions. Accept
+            # that exact payload in policy mode and stop the base during homing.
+            if source == "policy" and isinstance(data, dict) and set(data) == set(POSITION_KEYS):
+                data = data | dict.fromkeys(VELOCITY_KEYS, 0.0)
             clean = {k: finite(data[k]) for k in KEYS}
             if not 0 <= clean["arm_gripper.pos"] <= 100:
                 return False

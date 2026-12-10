@@ -80,6 +80,85 @@ def test_external_command_is_atomic_and_all_fields_finite():
     assert c.action(10.1)["theta.vel"] == 90.0
 
 
+def test_policy_arm_homing_stops_base_without_mutating_input():
+    c = ready()
+    c.select("policy", 10.0)
+    moving = observation() | {"x.vel": 0.12, "y.vel": -0.08, "theta.vel": 30.0}
+    assert c.external("policy", moving, 10.0)
+    assert c.action(10.05) == moving
+    homing = dict(zip(POSITION_KEYS, [0.0, -10.0, 20.0, 5.0, 0.0, 50.0]))
+    assert c.external("policy", homing, 10.1)
+    assert c.action(10.2) == homing | {"x.vel": 0.0, "y.vel": 0.0, "theta.vel": 0.0}
+    assert len(homing) == 6
+    # The next ordinary nine-dimensional policy action must still move the base.
+    assert c.external("policy", moving, 10.2)
+    assert c.action(10.25) == moving
+
+
+@pytest.mark.parametrize("mode", ["record", "teleop"])
+def test_arm_only_homing_is_exclusive_to_policy(mode):
+    c = ready()
+    c.select(mode, 10.0)
+    moving = observation() | {"x.vel": 0.1}
+    assert c.external(mode, moving, 10.0)
+    assert not c.external(mode, {k: 0.0 for k in POSITION_KEYS}, 10.1)
+    assert c.action(10.2) == moving
+
+
+@pytest.mark.parametrize("data", [
+    dict(zip(POSITION_KEYS[:5], [0.0] * 5)),
+    dict.fromkeys(POSITION_KEYS, 0.0) | {"x.vel": 0.0},
+    dict.fromkeys(POSITION_KEYS, 0.0) | {"x.vel": 0.0, "y.vel": 0.0},
+    dict.fromkeys(POSITION_KEYS, 0.0) | {"extra": 0.0},
+    None,
+    [],
+    "not an action",
+    1,
+])
+def test_invalid_arm_homing_shape_is_rejected_atomically(data):
+    c = ready()
+    c.select("policy", 10.0)
+    moving = observation() | {"x.vel": 0.1}
+    assert c.external("policy", moving, 10.0)
+    assert not c.external("policy", data, 10.1)
+    assert c.action(10.2) == moving
+
+
+@pytest.mark.parametrize("key", POSITION_KEYS)
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), float("-inf"), True, "0", None])
+def test_arm_homing_preserves_finite_numeric_validation(key, bad):
+    c = ready()
+    c.select("policy", 10.0)
+    moving = observation() | {"x.vel": 0.1}
+    assert c.external("policy", moving, 10.0)
+    assert not c.external("policy", dict.fromkeys(POSITION_KEYS, 0.0) | {key: bad}, 10.1)
+    assert c.action(10.2) == moving
+
+
+@pytest.mark.parametrize("gripper", [-0.1, 100.1])
+def test_arm_homing_preserves_gripper_range(gripper):
+    c = ready()
+    c.select("policy", 10.0)
+    assert not c.external("policy", dict.fromkeys(POSITION_KEYS, 0.0) | {"arm_gripper.pos": gripper}, 10.1)
+
+
+def test_arm_homing_requires_policy_ownership_fresh_observation_and_released_estop():
+    homing = dict.fromkeys(POSITION_KEYS, 0.0)
+    c = Controller()
+    c.select("policy", 10.0)
+    assert not c.external("policy", homing, 10.0)
+    c.observe(observation(), 10.0)
+    assert not c.external("record", homing, 10.1)
+    assert not c.external("policy", homing, 10.6)
+    assert c.action(10.6) is None
+    c.observe(observation(), 10.7)
+    c.estop(True, 10.7)
+    assert not c.external("policy", homing, 10.7)
+    c.estop(False, 10.8)
+    assert not c.external("policy", homing, 10.8)
+    assert c.action(10.8) is None
+
+
 def test_observation_parser_rejects_bad_frames_and_nonfinite_state():
     import json
 

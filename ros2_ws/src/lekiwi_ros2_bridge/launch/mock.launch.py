@@ -14,7 +14,12 @@ def generate_launch_description():
         sigterm_timeout="40",
         sigkill_timeout="5",
         output="screen",
-        parameters=[{"command_port": 5655, "observation_port": 5656, "allow_tasks": False}],
+        parameters=[{
+            "command_port": 5655,
+            "observation_port": 5656,
+            "allow_tasks": False,
+            "expected_cameras": ["front", "wrist"],
+        }],
     )
     return LaunchDescription(
         [

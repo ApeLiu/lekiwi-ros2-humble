@@ -1,0 +1,59 @@
+{
+  "date": "2026-12-10",
+  "upstream_commit": "7317d6a0d3891c3d338e7287a504b279045e3846",
+  "environment": {
+    "platform": "macOS arm64",
+    "python": "3.13.3",
+    "torch": "2.15.0",
+    "installation": "isolated temporary venv, not the Linux robot environment"
+  },
+  "source_integrity": {
+    "official_files_compared": 1479,
+    "result": "passed"
+  },
+  "syntax": {
+    "python_files_compiled": 1177,
+    "result": "passed"
+  },
+  "api_contract_before_update": {
+    "composite_module": false,
+    "keyboard_mapping_export": false,
+    "processor_keyword_arguments": false
+  },
+  "api_contract_after_update": {
+    "composite_module": true,
+    "keyboard_mapping_export": true,
+    "processor_keyword_arguments": true
+  },
+  "real_import_smoke": {
+    "processor_composite_mapping": "passed",
+    "dataset_and_record_loop": "passed",
+    "lekiwi_host_and_client": "passed",
+    "rollout": "passed",
+    "keyboard_backend": "dummy; no device opened"
+  },
+  "tests": {
+    "project_core_tasks_record_worker_package_manifest": {
+      "passed": 13
+    },
+    "official_keyboard_mapping_and_composite_setup": {
+      "passed": 27
+    }
+  },
+  "full_project_suite": "not passing in this environment: ROS modules unavailable and localhost socket bind denied by sandbox; focused hardware-independent tests ran instead",
+  "not_validated": [
+    "Linux ROS2 Humble launch and integration",
+    "real motor serial ports and cameras",
+    "CUDA training or checkpoint resume",
+    "ACT policy execution on hardware",
+    "upstream full test suite and Git LFS test assets"
+  ],
+  "import_warnings": [
+    "macOS PyAV/OpenCV duplicate AVFoundation Objective-C class warning",
+    "PyTorch elastic redirects unsupported on macOS"
+  ],
+  "hardware_opened": false,
+  "cuda_training_run": false,
+  "linux_environment_reinstalled": false,
+  "historical_validation_files_reused_as_current_evidence": false
+}
