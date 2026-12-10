@@ -98,7 +98,7 @@ class Controller:
         self.goals["arm_gripper.pos"], self.armed = value, True
 
     def select(self, mode, now):
-        if mode not in ("ros", "record", "policy") or self.stopped:
+        if mode not in ("ros", "record", "teleop", "policy") or self.stopped:
             raise ValueError("Invalid mode or emergency stop is latched")
         self.mode = mode
         self.velocity, self.commanded_at = (0.0, 0.0, 0.0), float("-inf")

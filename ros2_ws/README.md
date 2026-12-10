@@ -1,12 +1,12 @@
 # LeKiwi ROS2 Humble 封装
 
-位置：`/home/xiao/Lekiwi/ros2_ws`。原始源码保留在 `/home/xiao/Lekiwi/lerobot-lekiwi-act`，本工作空间新增 ROS2 接口、Python3.12 任务入口和启动脚本，不改 ACT 算法。
+位置：`/home/liushuo/Lekiwi/ros2_ws`。原始源码保留在 `/home/liushuo/Lekiwi/lerobot-lekiwi-act`，本工作空间新增 ROS2 接口、Python3.12 任务入口和启动脚本，不改 ACT 算法。
 
 ## 两个环境如何运行
 
 | 环境 | 路径 | 用途 |
 |---|---|---|
-| ROS2 / Python3.10 | `/home/xiao/Lekiwi/.venvs/ros2` | ROS2 节点、消息、图像和控制仲裁 |
+| ROS2 / Python3.10 | `/home/liushuo/Lekiwi/.venvs/ros2` | ROS2 节点、消息、图像和控制仲裁 |
 | LeRobot / Python3.12（Conda：`lerobot`） | `/home/xiao/miniconda3/envs/lerobot` | 官方主控、SO101 采集、ACT 训练和推理 |
 
 ROS2 环境保留系统 numpy/OpenCV/rclpy 的二进制兼容性，只额外安装 pyzmq。LeRobot 使用名为 `lerobot` 的 Conda 环境及独立 PyTorch/CUDA 依赖，不替换系统 Python；原有 base、dora-rs 环境保持原样。
@@ -18,14 +18,14 @@ conda activate lerobot
 which python
 ```
 
-解释器应为 `/home/xiao/miniconda3/envs/lerobot/bin/python`。退出使用 `conda deactivate`。如果当前非交互式 shell 没有加载 Conda，先执行 `source /home/xiao/miniconda3/etc/profile.d/conda.sh`。ROS2 的 Python3.10 环境独立保留，启动脚本会分别使用正确的解释器。
+解释器应为 `/usr/bin/python3.10`。退出使用 `conda deactivate`。如果当前非交互式 shell 没有加载 Conda，先执行 `source /home/xiao/miniconda3/etc/profile.d/conda.sh`。ROS2 的 Python3.10 环境独立保留，启动脚本会分别使用正确的解释器。
 
 运行链路：ROS2 节点连接官方主控 `5555/5556`；录制客户端走 `5565/5566`；ACT 客户端走 `5575/5576`。桥接层复制观测，使 ROS2 与当前 LeRobot 任务同时获得图像；控制来源一次只选一个。使用这套封装时不要再直接运行连接 `5555/5556` 的旧 examples 脚本，否则会绕过仲裁并争抢主控观测。
 
 ## 先运行模拟模式
 
 ```bash
-bash /home/xiao/Lekiwi/ros2_ws/scripts/start.sh
+bash /home/liushuo/Lekiwi/ros2_ws/scripts/start.sh
 ```
 
 不加参数默认 mock。它只启动合成图像/状态主控，使用独立的 `5655/5656` 端口，不导入舵机驱动。任务启动服务默认禁用。
@@ -34,7 +34,7 @@ bash /home/xiao/Lekiwi/ros2_ws/scripts/start.sh
 
 ```bash
 source /opt/ros/humble/setup.bash
-source /home/xiao/Lekiwi/ros2_ws/install/setup.bash
+source /home/liushuo/Lekiwi/ros2_ws/install/setup.bash
 ros2 topic list
 ros2 topic echo /joint_states
 ros2 topic echo /lekiwi/status
@@ -54,7 +54,7 @@ ros2 topic pub --rate 10 /cmd_vel geometry_msgs/msg/Twist \
 编辑 `config/runtime.json`：实际车体/主臂串口、摄像头路径和旋转方向、与标定时相同的 ID、数据目录、任务描述、模型目录。当前这些设备路径只是占位配置。先通过官方 `lerobot-setup-motors` 和 `lerobot-calibrate` 完成电机 ID 设置与机械标定；环境是 `conda activate lerobot`。主臂用 `so101_leader`，车体用 `lekiwi`。
 
 ```bash
-bash /home/xiao/Lekiwi/ros2_ws/scripts/start.sh real
+bash /home/liushuo/Lekiwi/ros2_ws/scripts/start.sh real
 ```
 
 这条命令会连接真实硬件。主控运行时长默认一小时，指令看门狗保留官方 0.5 秒超时。夹爪保持原始 0～100 标定值；机械臂旋转关节统一使用角度配置，ROS2 侧转换为弧度。`max_relative_target_degrees` 默认 10 度，限制每次机械臂目标与当前位置的差值，不代替按实际安装设置关节范围。
@@ -99,14 +99,14 @@ ros2 service call /lekiwi/stop_recording std_srvs/srv/Trigger '{}'
 训练无需占用机器人或 ROS2：
 
 ```bash
-bash /home/xiao/Lekiwi/ros2_ws/scripts/train_act.sh
+bash /home/liushuo/Lekiwi/ros2_ws/scripts/train_act.sh
 ```
 
 脚本的默认数据路径应与 `runtime.json` 一致；如更换了路径，修改脚本或用命令行参数覆盖。默认 ACT 视觉骨干首次训练可能下载 ImageNet 权重。恢复示例：
 
 ```bash
 conda activate lerobot
-lerobot-train --config_path=/home/xiao/Lekiwi/outputs/lekiwi_act/checkpoints/last/pretrained_model/train_config.json --resume=true
+lerobot-train --config_path=/home/liushuo/Lekiwi/outputs/lekiwi_act/checkpoints/last/pretrained_model/train_config.json --resume=true
 ```
 
 把 `runtime.json` 中的 `policy_path` 填为实际 `pretrained_model` 目录，确认数据关节/图像与实机一致后：
@@ -116,13 +116,13 @@ ros2 service call /lekiwi/start_policy std_srvs/srv/Trigger '{}'
 ros2 service call /lekiwi/stop_policy std_srvs/srv/Trigger '{}'
 ```
 
-任务服务返回“启动”表示子进程已创建；加载模型、设备连接和后续退出情况以 `/lekiwi/status` 及 `/home/xiao/Lekiwi/logs/tasks/` 的日志为准。不会同时启动采集和 ACT；待旧任务退出后再启动新任务。
+任务服务返回“启动”表示子进程已创建；加载模型、设备连接和后续退出情况以 `/lekiwi/status` 及 `/home/liushuo/Lekiwi/logs/tasks/` 的日志为准。不会同时启动采集和 ACT；待旧任务退出后再启动新任务。
 
 ## 构建与验证
 
 ```bash
-bash /home/xiao/Lekiwi/ros2_ws/scripts/build.sh
-bash /home/xiao/Lekiwi/ros2_ws/scripts/test.sh
+bash /home/liushuo/Lekiwi/ros2_ws/scripts/build.sh
+bash /home/liushuo/Lekiwi/ros2_ws/scripts/test.sh
 ```
 
 测试使用独立 ROS_DOMAIN_ID=91 和临时端口，不连接真实设备。图像/状态时间戳是主控观测到达桥接节点的时间，官方协议不提供硬件采集时间；目前没有相机标定和传感器时间同步。

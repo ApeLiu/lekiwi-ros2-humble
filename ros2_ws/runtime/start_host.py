@@ -25,17 +25,32 @@ def main():
         180: Cv2Rotation.ROTATE_180,
         270: Cv2Rotation.ROTATE_270,
     }
-    cameras = {
-        name: OpenCVCameraConfig(
-            index_or_path=cfg[name + "_camera"],
-            fps=cfg["fps"],
-            width=640 if name == "front" else 480,
-            height=480 if name == "front" else 640,
-            fourcc="MJPG",
-            rotation=rotations[cfg[name + "_rotation"]],
-        )
-        for name in ("front", "wrist")
-    }
+    # Cameras are optional: leave front_camera / wrist_camera empty strings in
+    # runtime.json to run without cameras (teleop-only). Fill them back in to
+    # re-enable capture.
+    cameras = {}
+    for name in ("front", "wrist"):
+        index_or_path = cfg.get(name + "_camera", "")
+        if index_or_path:
+            cameras[name] = OpenCVCameraConfig(
+                # Accept either an integer index or a device path (e.g. a stable
+                # /dev/v4l/by-path/... symlink). Wrap in Path so OpenCV treats it
+                # as a device path rather than an integer index.
+                index_or_path=Path(index_or_path),
+                fps=cfg["fps"],
+                # Both Sonix cameras share a single USB 2.0 hub and neither
+                # supports MJPG (they fall back to uncompressed YUYV). YUYV at
+                # 640x480@25fps saturates the USB 2.0 bus, so the second camera
+                # gets zero frames. 320x240@25fps keeps both cameras fed and
+                # matches the resolution used in the Section 8 sim deliverable.
+                width=320,
+                height=240,
+                fourcc="YUYV",
+                rotation=rotations[cfg[name + "_rotation"]],
+                # The Sonix cameras need a few seconds before they deliver a first
+                # frame (seen as "Timed out waiting for frame" with the default 1s).
+                warmup_s=cfg.get("camera_warmup_s", 5),
+            )
     robot_config = LeKiwiConfig(
         port=cfg["robot_port"],
         id=cfg["robot_id"],

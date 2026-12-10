@@ -2,7 +2,7 @@
   "date": "2026-11-15",
   "environment_manager": "conda",
   "environment_name": "lerobot",
-  "python": "/home/xiao/miniconda3/envs/lerobot/bin/python",
+  "python": "/usr/bin/python3.10",
   "python_version": "3.12.15",
   "torch": "2.11.0+cu128",
   "numpy": "2.2.6",
@@ -27,7 +27,7 @@
   "training": "2 CUDA steps, resume to step 3: passed",
   "ros_tests": 15,
   "installed_mock_launch": "passed",
-  "backup": "/home/xiao/Lekiwi-before-conda-20261115-221743.tar.gz",
+  "backup": "/home/liushuo/Lekiwi-before-conda-20261115-221743.tar.gz",
   "old_venv_retained_for_rollback": true,
   "original_python_sources_changed": false,
   "git_push_performed": false
