@@ -3,6 +3,7 @@
 import json
 import math
 import time
+from pathlib import Path
 
 import cv2
 import numpy as np
@@ -19,6 +20,23 @@ from .transport import Transport
 from .tasks import TaskManager
 
 
+def _expected_cameras_from_config(config_path: str) -> list[str]:
+    """Derive the expected camera names from runtime.json.
+
+    A camera is only expected when its path is non-empty, so disabling a camera
+    (empty string) in runtime.json automatically drops it from the host handshake.
+    """
+    try:
+        cfg = json.loads(Path(config_path).read_text())
+    except (OSError, ValueError):
+        return ["front", "wrist"]
+    return [
+        name
+        for name in ("front", "wrist")
+        if cfg.get(f"{name}_camera")
+    ]
+
+
 class BridgeNode(Node):
     def __init__(self, **kwargs):
         super().__init__("lekiwi_bridge", **kwargs)
@@ -30,17 +48,24 @@ class BridgeNode(Node):
             record_observation_port=5566,
             policy_command_port=5575,
             policy_observation_port=5576,
+            teleop_command_port=5585,
+            teleop_observation_port=5586,
             frequency=30.0,
             command_timeout=0.3,
             observation_timeout=0.5,
             max_linear=0.3,
             max_angular_deg=90.0,
-            expected_cameras=["front", "wrist"],
-            task_config="/home/xiao/Lekiwi/ros2_ws/config/runtime.json",
+            # Expected camera names are derived from runtime.json (an empty
+            # front_camera/wrist_camera means that camera is disabled, so it is
+            # not expected). Override via launch args only if you really need to.
+            expected_cameras=_expected_cameras_from_config(
+                "/home/liushuo/Lekiwi/ros2_ws/config/runtime.json"
+            ),
+            task_config="/home/liushuo/Lekiwi/ros2_ws/config/runtime.json",
             allow_tasks=False,
-            task_python="/home/xiao/miniconda3/envs/lerobot/bin/python",
-            task_runner="/home/xiao/Lekiwi/ros2_ws/runtime/task_runner.py",
-            task_log_dir="/home/xiao/Lekiwi/logs/tasks",
+            task_python="/home/liushuo/miniconda3/envs/lerobot/bin/python",
+            task_runner="/home/liushuo/Lekiwi/ros2_ws/runtime/task_runner.py",
+            task_log_dir="/home/liushuo/Lekiwi/logs/tasks",
         )
         values = {k: self.declare_parameter(k, v).value for k, v in defaults.items()}
         self.controller = Controller(
@@ -62,6 +87,8 @@ class BridgeNode(Node):
                     "record_observation_port",
                     "policy_command_port",
                     "policy_observation_port",
+                    "teleop_command_port",
+                    "teleop_observation_port",
                 )
             }
         )
@@ -72,6 +99,7 @@ class BridgeNode(Node):
             values["task_config"],
             values["task_log_dir"],
             (values["record_command_port"], values["record_observation_port"]),
+            (values["teleop_command_port"], values["teleop_observation_port"]),
             (values["policy_command_port"], values["policy_observation_port"]),
         )
         self.task_config, self.allow_tasks = values["task_config"], values["allow_tasks"]
@@ -104,14 +132,14 @@ class BridgeNode(Node):
             10,
         )
         self.create_service(SetBool, "/lekiwi/estop", self._estop)
-        for mode, label in [("record", "recording"), ("policy", "policy")]:
+        for mode, label in [("record", "recording"), ("teleop", "teleop"), ("policy", "policy")]:
             self.create_service(
                 Trigger, "/lekiwi/start_" + label, lambda req, res, name=mode: self._start_task(name, res)
             )
             self.create_service(
                 Trigger, "/lekiwi/stop_" + label, lambda req, res, name=mode: self._stop_task(name, res)
             )
-        for mode in ("ros", "record", "policy"):
+        for mode in ("ros", "record", "teleop", "policy"):
             self.create_service(
                 Trigger, "/lekiwi/use_" + mode, lambda req, res, name=mode: self._select(name, res)
             )

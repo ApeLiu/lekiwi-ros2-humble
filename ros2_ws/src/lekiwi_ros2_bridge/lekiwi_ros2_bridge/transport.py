@@ -14,6 +14,8 @@ class Transport:
         record_observation_port=5566,
         policy_command_port=5575,
         policy_observation_port=5576,
+        teleop_command_port=5585,
+        teleop_observation_port=5586,
     ):
         ports = (
             command_port,
@@ -22,9 +24,11 @@ class Transport:
             record_observation_port,
             policy_command_port,
             policy_observation_port,
+            teleop_command_port,
+            teleop_observation_port,
         )
         if any(not 1 <= p <= 65535 for p in ports) or len(set(ports)) != len(ports):
-            raise ValueError("Six distinct TCP ports in [1,65535] are required")
+            raise ValueError("Eight distinct TCP ports in [1,65535] are required")
         self.context = zmq.Context()
         self.sockets = []
         try:
@@ -38,6 +42,7 @@ class Transport:
             self.relays = {}
             for name, cp, op in [
                 ("record", record_command_port, record_observation_port),
+                ("teleop", teleop_command_port, teleop_observation_port),
                 ("policy", policy_command_port, policy_observation_port),
             ]:
                 command, observation = self._socket(zmq.PULL), self._socket(zmq.PUSH)

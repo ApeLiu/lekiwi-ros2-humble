@@ -9,10 +9,19 @@ import time
 
 
 class TaskManager:
-    def __init__(self, python, runner, config, log_dir, record_ports=(5565, 5566), policy_ports=(5575, 5576)):
+    def __init__(
+        self,
+        python,
+        runner,
+        config,
+        log_dir,
+        record_ports=(5565, 5566),
+        teleop_ports=(5585, 5586),
+        policy_ports=(5575, 5576),
+    ):
         self.python, self.runner, self.config = python, runner, config
         self.log_dir = Path(log_dir)
-        self.ports = {"record": record_ports, "policy": policy_ports}
+        self.ports = {"record": record_ports, "teleop": teleop_ports, "policy": policy_ports}
         self.proc = None
         self.mode, self.stopping_at, self.log, self.log_path = None, None, None, None
         self.last_exit = None
@@ -22,10 +31,12 @@ class TaskManager:
         if self.proc is not None:
             raise ValueError("A task is running or still stopping; wait for its exit before switching")
         if mode not in self.ports:
-            raise ValueError("Expected record or policy")
+            raise ValueError("Expected record, teleop or policy")
         try:
             cfg = json.loads(Path(self.config).read_text())
-            if mode == "record" and (not cfg.get("leader_port") or not Path(cfg["leader_port"]).exists()):
+            if mode in ("record", "teleop") and (
+                not cfg.get("leader_port") or not Path(cfg["leader_port"]).exists()
+            ):
                 raise ValueError("Configure an existing SO101 leader_port before recording")
             if mode == "policy" and (not cfg.get("policy_path") or not Path(cfg["policy_path"]).is_dir()):
                 raise ValueError(
