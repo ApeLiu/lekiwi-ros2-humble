@@ -1,4 +1,5 @@
 from pathlib import Path
+import json
 import runpy
 import pytest
 
@@ -18,3 +19,24 @@ def test_launch_descriptions_load_without_starting_processes(name):
     # real.launch.py resolves machine paths from runtime.json inside an OpaqueFunction,
     # so only its launch arguments are static entities; mock.launch.py stays fully static.
     assert len(description.entities) >= 2
+
+
+def test_real_launch_accepts_only_the_cameras_used_by_the_profile(tmp_path, monkeypatch):
+    from launch import LaunchContext
+
+    setup = runpy.run_path(str(Path(__file__).parents[1] / "launch/real.launch.py"))["_launch_setup"]
+    config = tmp_path / "config.json"
+    config.write_text(json.dumps({"camera_roles": ["wrist"]}))
+    monkeypatch.setenv("ROS_LOG_DIR", str(tmp_path / "logs"))
+    context = LaunchContext()
+    context.launch_configurations["config"] = str(config)
+    actual_node = setup.__globals__["Node"]
+    supplied = {}
+
+    def inspect_node(**options):
+        supplied.update(options["parameters"][0])
+        return actual_node(**options)
+
+    monkeypatch.setitem(setup.__globals__, "Node", inspect_node)
+    setup(context)
+    assert supplied["expected_cameras"] == ["wrist"]

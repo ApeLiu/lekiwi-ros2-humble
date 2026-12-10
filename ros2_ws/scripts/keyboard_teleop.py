@@ -3,19 +3,20 @@
 
     底盘   W/S 前进/后退   A/D 左移/右移   Z/X 左转/右转
     从臂   T/G 肩摆   Y/H 肩抬   U/J 肘部   I/K 腕俯仰   O/L 腕拧转   P/; 夹爪
-    空格   底盘停车        Esc 或 Q   退出
+    空格   停车并停止从臂  Esc 或 Q   退出
 
 按住才动，松开就停，所以每个关节用一对按键。终端只能知道键被按下、不知道何时松开，
-因此按键由一个小窗口接收：窗口必须有焦点，点到别的窗口会立即停车。
+因此按键由一个小窗口接收：窗口必须有焦点，点到别的窗口会停车并取消从臂尚未到达的目标。
 
-从臂按住时以固定速度（默认 30°/秒）连续移动：目标每 25 毫秒前进一小步，并且始终领先实测位置
-不超过 6°，所以松开后舵机最多再走完剩下的 6° 就停。目标不超出实物标定范围。夹爪 60/100 每秒。
+从臂按住时以固定速度（默认 30°/秒）连续移动，松开后用最新反馈位置作为停止目标。速度是让舵机自己限的：目标始终放在实测位置前方一段（默认 6°，
+随速度变），并跟着实测位置前移，舵机按限速匀速走过去。目标不超出实物标定范围。夹爪 60/100 每秒。
 窗口里显示每个关节的实测角度和允许范围。底盘和转向速度、从臂速度、各关节的正方向都可以调：
 
     python ros2_ws/scripts/keyboard_teleop.py
     python ros2_ws/scripts/keyboard_teleop.py --base-speed 0.07 --turn-speed 0.45   # 仿真的默认速度
     python ros2_ws/scripts/keyboard_teleop.py --arm-speed 15                          # 从臂慢一点
     python ros2_ws/scripts/keyboard_teleop.py --invert shoulder_pan,wrist_roll        # 方向和预期相反的关节
+    python ros2_ws/scripts/keyboard_teleop.py --no-servo-speed-limit                  # 不让舵机限速（排查用）
 
 需要主控已经在运行（start.sh real 或 mock），并在同一个 ROS 域里：
 
@@ -43,9 +44,9 @@ from std_msgs.msg import Float64, String
 from lekiwi_ros2_bridge.core import JOINTS
 
 
-# 与仿真一致：每对按键里前一个让关节增大（肩摆是 T 增、G 减）。
+# 按照 Ekumen ArmTeleop 的正负方向，肩摆使用 G 增、T 减。
 ARM_KEYS = {
-    "shoulder_pan": ("t", "g"),
+    "shoulder_pan": ("g", "t"),
     "shoulder_lift": ("y", "h"),
     "elbow_flex": ("u", "j"),
     "wrist_flex": ("i", "k"),
@@ -62,7 +63,9 @@ ARM_LABELS = {
 }
 MOTION_KEYS = set("wasdzx" + "".join("".join(pair) for pair in ARM_KEYS.values()))
 ARM_SPEED = math.radians(30.0)  # 按住时关节移动的速度
-ARM_LEAD = math.radians(6.0)  # 目标领先实测位置的最大角度：舵机跟不上时目标不会跑远
+# 舵机限速时按 0.2 秒行程估算目标超前量，限制在 4° 至 10°。
+LEAD_TIME, LEAD_MIN, LEAD_MAX = 0.2, math.radians(4.0), math.radians(10.0)
+ARM_LEAD = math.radians(6.0)  # 仅用位置控制时的超前上限
 GRIPPER_SPEED, GRIPPER_LEAD = 60.0, 12.0
 MAX_TICK = 0.1  # 窗口卡了一下时，目标最多按 0.1 秒往前走
 ARM_MARGIN = math.radians(2.0)
@@ -99,11 +102,14 @@ def direction(keys, positive, negative):
 
 
 class KeyboardTeleop(Node):
-    def __init__(self, limits, base_speed=0.05, turn_speed=0.2, invert=(), arm_speed=ARM_SPEED):
+    def __init__(self, limits, base_speed=0.05, turn_speed=0.2, invert=(), arm_speed=ARM_SPEED, servo_speed_limit=True):
         super().__init__("lekiwi_keyboard_teleop")
         self.limits = limits
         self.base_speed, self.turn_speed, self.arm_speed = base_speed, turn_speed, arm_speed
         self.invert = frozenset(invert)
+        # True：速度由舵机自己限（主控把速度写进舵机）；False：只靠目标的位置往前挪。
+        self.capped = servo_speed_limit
+        self.lead = min(max(arm_speed * LEAD_TIME, LEAD_MIN), LEAD_MAX)
         self.base_moving = False
         self.status_ready = False
         self.status_at = self.joints_at = self.tick_at = float("-inf")
@@ -111,6 +117,8 @@ class KeyboardTeleop(Node):
         self.gripper_position = None
         # 按住中的关节：名字 -> [目标, 方向]。
         self.targets = {}
+        # 每个关节最近一次发出去的目标：桥接层一直把它发给主控，也就是舵机此刻在追的位置。
+        self.sent = {}
         self.base = self.create_publisher(Twist, "/cmd_vel", 10)
         self.arm = self.create_publisher(JointState, "/arm/joint_commands", 10)
         self.gripper = self.create_publisher(Float64, "/lekiwi/gripper/command", 10)
@@ -144,11 +152,44 @@ class KeyboardTeleop(Node):
         twist.linear.x, twist.linear.y, twist.angular.z = x, y, turn
         self.base.publish(twist)
 
-    def track(self, name, measured, sign, speed, lead, lower, upper):
-        """按住期间每一拍调用一次，返回这一拍要发的目标；这一拍不用发时返回 None。
+    def start(self, name, measured, sign, lead):
+        """刚按下或换了方向时的起点。
+
+        上一个目标还在实测位置前方不到 lead（松开后舵机没追上，比如被自重拉住）：从它接着走。
+        从实测位置重新起算的话，新目标会比舵机正在追的还靠后，舵机就先倒退、再前进。
+        """
+        last = self.sent.get(name)
+        ahead = sign * (last - measured) if last is not None else -math.inf
+        return last if 0 < ahead <= lead else measured
+
+    def track(self, name, measured, sign, lead, lower, upper):
+        """舵机限速时，按住期间每一拍调用一次，返回这一拍要发的目标；这一拍不用发时返回 None。
+
+        目标直接放在实测位置前方 lead 处，并跟着实测位置前移。舵机按自己的限速匀速走过去，
+        按住期间一直追着移动中的目标，松开后 move_arm 会取消这段提前量。
+        """
+        target = self.targets.get(name)
+        if sign == 0 or not math.isfinite(measured):
+            self.targets.pop(name, None)
+            return None
+        if target is None or target[1] != sign:
+            target = self.targets[name] = [self.start(name, measured, sign, lead), sign]
+        # 已经在边界上还往外按：不发目标。
+        if (sign > 0 and target[0] >= upper) or (sign < 0 and target[0] <= lower):
+            return None
+        goal = measured + sign * lead
+        # 范围边界够得着时目标不越过它；实测位置已经在范围外时，按 lead 一步步往回走。
+        goal = min(goal, upper) if sign > 0 else max(goal, lower)
+        # 按住期间目标只朝按键的方向走：实测位置的抖动不会让目标来回退。
+        target[0] = max(target[0], goal) if sign > 0 else min(target[0], goal)
+        self.sent[name] = target[0]
+        return target[0]
+
+    def ramp(self, name, measured, sign, speed, lead, lower, upper):
+        """不让舵机限速时（夹爪也是）：按住期间每一拍调用一次，返回这一拍要发的目标；不发时返回 None。
 
         舵机只会朝目标走。让目标按固定速度往前挪，并且始终领先实测位置不超过 lead，
-        舵机就跟着连续走；实测位置不前进（被挡住、到边界）时目标停在原地。
+        舵机就跟着走；实测位置不前进（被挡住、到边界）时目标停在原地。
         """
         target = self.targets.get(name)
         if sign == 0 or not math.isfinite(measured):
@@ -156,7 +197,7 @@ class KeyboardTeleop(Node):
             return None
         if target is None or target[1] != sign or not -lead <= target[0] - measured <= lead:
             # 刚按下、按着时换了方向，或者实测位置离开了目标附近：从实测位置出发，不跳。
-            target = self.targets[name] = [measured, sign]
+            target = self.targets[name] = [self.start(name, measured, sign, lead), sign]
         # 已经在边界上还往外按：不发目标。
         if (sign > 0 and target[0] >= upper) or (sign < 0 and target[0] <= lower):
             return None
@@ -167,35 +208,69 @@ class KeyboardTeleop(Node):
         if low < upper and high > lower:
             low, high = max(low, lower), min(high, upper)
         target[0] = min(max(target[0], low), high)
+        self.sent[name] = target[0]
         return target[0]
 
     def move_arm(self, directions, dt):
         """{关节: +1、-1 或 0（刚松开）} -> 这一拍的目标。"""
         self.dt = min(max(dt, 0.0), MAX_TICK)
-        targets = {
-            name: self.track(name, self.positions.get(name, math.nan), sign, self.arm_speed, ARM_LEAD, -limit, limit)
-            for name, sign in directions.items()
-            if name != "gripper"
-            for limit in (self.limits[name],)
-        }
-        targets = {name: value for name, value in targets.items() if value is not None}
+        held_positions = {}
+        held_gripper = None
+        for name in list(self.targets):
+            if directions.get(name, 0):
+                continue
+            self.targets.pop(name)
+            if name == "gripper":
+                position = self.gripper_position
+                if position is not None and 0 <= position <= 100:
+                    held_gripper = position
+            else:
+                position = self.positions.get(name, math.nan)
+                if abs(position) <= self.limits[name] + ARM_MARGIN:
+                    held_positions[name] = position
+        self.sent.update(held_positions)
+        if held_gripper is not None:
+            self.sent["gripper"] = held_gripper
+
+        if self.capped:
+            targets = {
+                name: self.track(name, self.positions.get(name, math.nan), sign, self.lead, -limit, limit)
+                for name, sign in directions.items()
+                if name != "gripper"
+                for limit in (self.limits[name],)
+            }
+        else:
+            targets = {
+                name: self.ramp(
+                    name, self.positions.get(name, math.nan), sign, self.arm_speed, ARM_LEAD, -limit, limit
+                )
+                for name, sign in directions.items()
+                if name != "gripper"
+                for limit in (self.limits[name],)
+            }
+        targets = held_positions | {name: value for name, value in targets.items() if value is not None}
         if targets:
-            self.arm.publish(JointState(name=list(targets), position=list(targets.values())))
+            message = JointState(name=list(targets), position=list(targets.values()))
+            # 速度一起发给主控，由主控写进舵机；不让舵机限速时写 0，主控保持舵机原有的速度设置。
+            message.velocity = [self.arm_speed if self.capped else 0.0] * len(targets)
+            self.arm.publish(message)
         measured = self.gripper_position if isinstance(self.gripper_position, (int, float)) else math.nan
-        grip = self.track(
+        grip = self.ramp(
             "gripper", measured, directions.get("gripper", 0), GRIPPER_SPEED, GRIPPER_LEAD, 0.0, 100.0
         )
-        if grip is not None:
-            self.gripper.publish(Float64(data=grip))
+        if grip is not None or held_gripper is not None:
+            self.gripper.publish(Float64(data=grip if grip is not None else held_gripper))
 
 
 def clear_controls(node, keys):
-    """松开所有键：清掉按键状态，底盘在走就发停车。"""
+    """松开所有键：停车，并在状态有效时用当前关节位置停止跟随。"""
     keys.clear()
-    node.targets.clear()
     if node.base_moving:
         node.send_velocity()
         node.base_moving = False
+    if node.targets and node.controls_ready():
+        node.move_arm({}, 0.0)
+    node.targets.clear()
 
 
 def apply_held_keys(node, keys):
@@ -214,7 +289,7 @@ def apply_held_keys(node, keys):
         node.send_velocity(x * scale, y * scale, turn * node.turn_speed)
     node.base_moving = moving
 
-    directions = {name: 0 for name in ARM_KEYS}
+    directions = {}
     for name, pair in ARM_KEYS.items():
         delta = direction(keys, *pair)
         if delta:
@@ -253,14 +328,15 @@ class ControlWindow(QWidget):
         # 文字行不跟着窗口拉伸，多余的空白留在最下面。
         layout.addStretch()
         flipped = "，已反向：" + "、".join(sorted(node.invert)) if node.invert else ""
+        unltd = "" if node.capped else "（舵机不限速）"
         self.held, self.status = QLabel(), QLabel()
         labels = [
-            QLabel("底盘   W/S 前进后退    A/D 左移右移    Z/X 左转右转    空格 停车"),
+            QLabel("底盘   W/S 前进后退    A/D 左移右移    Z/X 左转右转    空格 停止"),
             QLabel("从臂   " + "    ".join(ARM_LABELS[name] for name in ("shoulder_pan", "shoulder_lift", "elbow_flex"))),
             QLabel("       " + "    ".join(ARM_LABELS[name] for name in ("wrist_flex", "wrist_roll", "gripper"))),
             QLabel("按住才动，松开就停。Esc 或 Q 退出。底盘 "
                    f"{node.base_speed:g} 米/秒，转向 {math.degrees(node.turn_speed):.0f} 度/秒，"
-                   f"从臂 {math.degrees(node.arm_speed):.0f} 度/秒{flipped}"),
+                   f"从臂 {math.degrees(node.arm_speed):.0f} 度/秒{unltd}{flipped}"),
         ]
         for label in labels:
             label.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
@@ -313,12 +389,13 @@ class ControlWindow(QWidget):
 
     def changeEvent(self, event):
         super().changeEvent(event)
-        if event.type() == QEvent.ActivationChange and not self.isActiveWindow():
+        if event.type() == QEvent.ActivationChange and not self.isActiveWindow() and rclpy.ok():
             # 焦点去了别的窗口：按键状态不可信，全部松开。
             clear_controls(self.node, self.keys)
 
     def closeEvent(self, event):
-        clear_controls(self.node, self.keys)
+        if rclpy.ok():
+            clear_controls(self.node, self.keys)
         super().closeEvent(event)
 
     def update_control(self):
@@ -353,12 +430,17 @@ def main():
     parser.add_argument("--turn-speed", type=float, default=0.2, help="转向角速度，弧度/秒（仿真默认 0.45，上限 1.57）")
     parser.add_argument("--arm-speed", type=float, default=30.0, help="从臂按住时的移动速度，度/秒（上限 90）")
     parser.add_argument("--invert", default="", help="方向要反过来听的关节，用逗号分隔，例如 shoulder_pan,wrist_roll")
+    parser.add_argument(
+        "--no-servo-speed-limit",
+        action="store_true",
+        help="不把速度写进舵机，只靠目标的位置控制从臂（默认限速；实车限速不正常时用它对比）",
+    )
     args = parser.parse_args()
     if not (math.isfinite(args.base_speed) and 0 < args.base_speed <= MAX_BASE_SPEED):
         parser.error(f"--base-speed 必须在 0 到 {MAX_BASE_SPEED} 之间")
     if not (math.isfinite(args.turn_speed) and 0 < args.turn_speed <= MAX_TURN_SPEED):
         parser.error(f"--turn-speed 必须在 0 到 {MAX_TURN_SPEED:.2f} 之间")
-    if not (math.isfinite(args.arm_speed) and 0 < args.arm_speed <= 90.0):
+    if not (math.isfinite(args.arm_speed) and 0 < args.arm_speed <= 300.0):
         parser.error("--arm-speed 必须在 0 到 90 之间")
     invert = frozenset(name.strip() for name in args.invert.split(",") if name.strip())
     if invert - ARM_KEYS.keys():
@@ -375,7 +457,14 @@ def main():
     rclpy.init()
     # Ctrl+C 到达时让 Qt 事件循环退出，退出前把底盘停住（默认行为是直接卡住或中断在半路）。
     signal.signal(signal.SIGINT, lambda *_: QCoreApplication.quit())
-    node = KeyboardTeleop(limits, args.base_speed, args.turn_speed, invert, math.radians(args.arm_speed))
+    node = KeyboardTeleop(
+        limits,
+        args.base_speed,
+        args.turn_speed,
+        invert,
+        math.radians(args.arm_speed),
+        servo_speed_limit=not args.no_servo_speed_limit,
+    )
     window = ControlWindow(node)
     window.show()
     timer = QTimer(window)

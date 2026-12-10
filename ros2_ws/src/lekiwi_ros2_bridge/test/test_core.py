@@ -1,7 +1,7 @@
 import math
 import pytest
 
-from lekiwi_ros2_bridge.core import Controller, JOINTS, POSITION_KEYS, parse_header
+from lekiwi_ros2_bridge.core import Controller, JOINTS, POSITION_KEYS, VELOCITY_KEYS, MAX_GOAL_SPEED, FOLLOW_ARM_SPEED, parse_header
 
 
 def observation():
@@ -32,11 +32,19 @@ def test_twist_units_limits_and_fresh_observation_required():
     action = c.action(10.1)
     assert action["theta.vel"] == pytest.approx(90.0)
     assert action["x.vel"] == 0.1
-    assert action["arm_gripper.pos"] == 60.0
+    assert set(action) == set(VELOCITY_KEYS)
     assert c.action(10.4)["x.vel"] == 0.0
     assert c.action(10.6) is None
     with pytest.raises(ValueError):
         c.twist(float("nan"), 0.0, 0.0, 11.0)
+
+
+def test_keyboard_stop_and_estop_do_not_start_arm_control():
+    c = ready()
+    c.twist(0.0, 0.0, 0.0, 10.1)
+    assert set(c.action(10.1)) == set(VELOCITY_KEYS)
+    c.estop(True, 10.2)
+    assert set(c.action(10.2)) == set(VELOCITY_KEYS)
 
 
 def test_joint_names_radians_and_independent_gripper():
@@ -50,6 +58,37 @@ def test_joint_names_radians_and_independent_gripper():
             c.arm(names, values, 10.0)
     with pytest.raises(ValueError):
         c.gripper(101.0, 10.0)
+
+
+def test_arm_goal_speed_is_forwarded_for_ros_and_reset_elsewhere():
+    c = ready()
+    c.arm([JOINTS[0]], [0.0], 10.0)
+    assert "arm_goal_speed" not in c.action(10.0), "No cap unless one is asked for"
+    c.arm([JOINTS[0]], [0.0], 10.05, speed=30.0)
+    assert c.action(10.05)["arm_goal_speed"] == 30.0
+    c.twist(0.1, 0.0, 0.0, 10.05)  # a base command leaves the arm's cap alone
+    assert c.action(10.05)["arm_goal_speed"] == 30.0 and c.action(10.05)["x.vel"] == 0.1
+    c.arm([JOINTS[0]], [0.0], 10.1)
+    assert "arm_goal_speed" not in c.action(10.1), "An arm command without a speed lifts the cap"
+    for bad in (-1.0, float("nan"), float("inf"), MAX_GOAL_SPEED + 1):
+        with pytest.raises(ValueError):
+            c.arm([JOINTS[0]], [0.0], 10.1, speed=bad)
+    c.arm([JOINTS[0]], [0.0], 10.1, speed=MAX_GOAL_SPEED)
+    c.select("record", 10.15)
+    assert c.external("record", observation(), 10.15)
+    assert "arm_goal_speed" not in c.action(10.15), "Recording and policy actions carry no cap"
+    c.select("ros", 10.2)
+    c.arm([JOINTS[0]], [0.0], 10.2, speed=30.0)
+    c.estop(True, 10.25)
+    held = c.action(10.25)
+    assert "arm_goal_speed" not in held and held[POSITION_KEYS[0]] == 10.0, "Holding still needs no speed"
+    c.estop(False, 10.3)
+    c.arm([JOINTS[0]], [0.0], 10.3, speed=30.0)
+    assert c.action(10.3)["arm_goal_speed"] == 30.0
+    c.observe(observation(), 10.8)  # the observation had timed out: everything restarts
+    assert c.action(10.8) is None
+    c.arm([JOINTS[0]], [0.0], 10.8)
+    assert "arm_goal_speed" not in c.action(10.8)
 
 
 def test_source_switch_flushes_stale_commands_and_estop_latches():
@@ -78,6 +117,50 @@ def test_external_command_is_atomic_and_all_fields_finite():
     assert not c.external("policy", invalid, 10.0)
     assert c.external("policy", observation() | {"theta.vel": 180.0}, 10.0)
     assert c.action(10.1)["theta.vel"] == 90.0
+
+
+def test_follow_relays_bounded_keyboard_velocity_and_expires_when_commands_stop():
+    c = ready()
+    c.select("follow", 10.0)
+    assert not c.follow_expired(10.35), "Pose alignment can take more than the command timeout"
+    with pytest.raises(ValueError):
+        c.twist(0.1, 0.0, 0.0, 10.35)
+    # Safety limits still apply to keyboard base velocities.
+    assert c.external("follow", observation() | {"x.vel": 9.0, "theta.vel": 900.0}, 10.31)
+    assert c.action(10.31)["x.vel"] == 0.3 and c.action(10.31)["theta.vel"] == 90.0
+    # A follow task without keyboard input sends zeros, so the base stays still.
+    assert c.external("follow", observation(), 10.32)
+    assert all(c.action(10.32)[key] == 0.0 for key in VELOCITY_KEYS)
+    # Keyboard base teleop rides along with the leader goals in follow mode.
+    assert c.external("follow", observation() | {"x.vel": 0.2}, 10.35)
+    action = c.action(10.35)
+    assert "arm_goal_speed" not in action, "Follow lifts the global servo speed cap by default"
+    assert action["x.vel"] == 0.2
+    c.observe(observation(), 10.4)
+    assert c.follow_expired(10.66)
+    c.select("follow", 10.66)
+    assert c.follow_expired(10.95), "Observation timeout also applies while aligning"
+
+
+def test_follow_arm_speed_is_configurable_and_defaults_to_no_cap():
+    assert FOLLOW_ARM_SPEED == 0.0, "Follow must not globally cap the arm servos by default"
+    c = Controller(follow_arm_speed=120.0)
+    c.observe(observation(), 10.0)
+    c.select("follow", 10.0)
+    assert c.external("follow", observation(), 10.1)
+    assert c.action(10.1)["arm_goal_speed"] == 120.0
+    for bad in (-1.0, float("nan"), float("inf"), MAX_GOAL_SPEED + 1):
+        with pytest.raises(ValueError):
+            Controller(follow_arm_speed=bad)
+
+
+def test_follow_base_velocity_zeroes_when_commands_go_stale():
+    c = ready()
+    c.select("follow", 10.0)
+    assert c.external("follow", observation() | {"x.vel": 0.2}, 10.1)
+    assert c.action(10.1)["x.vel"] == 0.2
+    c.observe(observation(), 10.35)  # host observations stay fresh, but no new command arrives
+    assert c.action(10.45)["x.vel"] == 0.0  # command watchdog zeroes the base velocity
 
 
 def test_observation_parser_rejects_bad_frames_and_nonfinite_state():

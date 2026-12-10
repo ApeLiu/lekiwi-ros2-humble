@@ -33,6 +33,7 @@ class LeKiwiServerConfig:
 
     robot: LeKiwiConfig = field(default_factory=LeKiwiConfig)
     host: LeKiwiHostConfig = field(default_factory=LeKiwiHostConfig)
+    allow_calibration_prompt: bool = True
 
 
 class LeKiwiHost:
@@ -64,7 +65,7 @@ def main(cfg: LeKiwiServerConfig) -> None:
     robot = LeKiwi(cfg.robot)
 
     logging.info("Connecting LeKiwi")
-    robot.connect()
+    robot.connect(allow_calibration_prompt=cfg.allow_calibration_prompt)
 
     logging.info("Starting HostAgent")
     host = LeKiwiHost(cfg.host)
@@ -75,7 +76,8 @@ def main(cfg: LeKiwiServerConfig) -> None:
     try:
         # Business logic
         start = time.perf_counter()
-        duration = 0.0
+        duration = report_at = 0.0
+        observations = dropped = 0
         while duration < host.connection_time_s:
             loop_start_time = time.time()
             try:
@@ -85,8 +87,7 @@ def main(cfg: LeKiwiServerConfig) -> None:
                 last_cmd_time = time.time()
                 watchdog_active = False
             except zmq.Again:
-                if not watchdog_active:
-                    logging.warning("No command available")
+                pass  # A single empty read is expected when the sender and host tick independently.
             except Exception as e:
                 logging.error("Message fetching failed: %s", e)
 
@@ -113,18 +114,27 @@ def main(cfg: LeKiwiServerConfig) -> None:
             header = {"_cams": cam_keys, **last_observation}
 
             # Send the observation to the remote agent
+            observations += 1
             try:
                 host.zmq_observation_socket.send_multipart(
                     [json.dumps(header).encode()] + jpeg_frames, flags=zmq.NOBLOCK
                 )
             except zmq.Again:
-                logging.info("Dropping observation, no client connected")
+                dropped += 1
 
             # Ensure a short sleep to avoid overloading the CPU.
             elapsed = time.time() - loop_start_time
 
             time.sleep(max(1 / host.max_loop_freq_hz - elapsed, 0))
             duration = time.perf_counter() - start
+            if duration - report_at >= 5.0:
+                if dropped:
+                    logging.info(
+                        "Observation frames skipped: %d/%d in %.1f s (send queue full or receiver unavailable).",
+                        dropped, observations, duration - report_at,
+                    )
+                observations = dropped = 0
+                report_at = duration
         print("Cycle time reached.")
 
     except KeyboardInterrupt:

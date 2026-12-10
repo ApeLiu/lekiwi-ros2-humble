@@ -47,6 +47,9 @@ def lekiwi_cameras_config() -> dict[str, CameraConfig]:
 class LeKiwiConfig(RobotConfig):
     port: str = "/dev/ttyACM0"  # port to connect to the bus
 
+    # Whether the three-wheel mobile base is connected.
+    use_base: bool = True
+
     disable_torque_on_disconnect: bool = True
 
     # `max_relative_target` limits the magnitude of the relative positional target vector for safety purposes.

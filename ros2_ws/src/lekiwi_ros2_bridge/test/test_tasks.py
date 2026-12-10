@@ -16,8 +16,11 @@ def test_owned_child_exclusivity_exit_and_nonblocking_stop(tmp_path):
     config.write_text(json.dumps({"leader_port": str(leader), "policy_path": str(checkpoint)}))
     manager = TaskManager(sys.executable, str(runner), str(config), str(tmp_path / "logs"))
     try:
-        manager.start("record")
-        assert manager.status()["mode"] == "record"
+        manager.start("follow")
+        assert manager.status()["mode"] == "follow"
+        assert manager.proc.args[-4:] == ["--command-port", "5565", "--observation-port", "5566"]
+        with pytest.raises(ValueError):
+            manager.start("record")
         with pytest.raises(ValueError):
             manager.start("policy")
         started = time.monotonic()
@@ -41,6 +44,8 @@ def test_missing_hardware_or_model_fails_before_spawn(tmp_path):
     m = TaskManager(sys.executable, str(runner), str(config), str(tmp_path))
     with pytest.raises(ValueError):
         m.start("record")
+    with pytest.raises(ValueError):
+        m.start("follow")
     with pytest.raises(ValueError):
         m.start("policy")
     assert m.proc is None

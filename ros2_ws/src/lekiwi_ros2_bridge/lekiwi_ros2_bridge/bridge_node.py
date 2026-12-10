@@ -14,7 +14,7 @@ from sensor_msgs.msg import Image, JointState
 from std_msgs.msg import Float64, String
 from std_srvs.srv import SetBool, Trigger
 
-from .core import Controller, JOINTS, POSITION_KEYS, parse_header
+from .core import Controller, JOINTS, POSITION_KEYS, FOLLOW_ARM_SPEED, parse_header
 from .transport import Transport
 from .tasks import TaskManager
 
@@ -31,6 +31,8 @@ class BridgeNode(Node):
             policy_command_port=5575,
             policy_observation_port=5576,
             frequency=30.0,
+            # deg/s cap on the arm servos during follow; 0 lifts it (see core.py).
+            follow_arm_speed=FOLLOW_ARM_SPEED,
             command_timeout=0.3,
             observation_timeout=0.5,
             max_linear=0.3,
@@ -47,7 +49,7 @@ class BridgeNode(Node):
         self.controller = Controller(
             **{
                 k: values[k]
-                for k in ("command_timeout", "observation_timeout", "max_linear", "max_angular_deg")
+                for k in ("command_timeout", "observation_timeout", "max_linear", "max_angular_deg", "follow_arm_speed")
             }
         )
         if values["frequency"] <= 0 or not math.isfinite(values["frequency"]):
@@ -92,12 +94,7 @@ class BridgeNode(Node):
             ),
             10,
         )
-        self.create_subscription(
-            JointState,
-            "/arm/joint_commands",
-            lambda m: self._command(self.controller.arm, m.name, m.position, time.monotonic()),
-            10,
-        )
+        self.create_subscription(JointState, "/arm/joint_commands", self._arm, 10)
         self.create_subscription(
             Float64,
             "/lekiwi/gripper/command",
@@ -105,7 +102,7 @@ class BridgeNode(Node):
             10,
         )
         self.create_service(SetBool, "/lekiwi/estop", self._estop)
-        for mode, label in [("record", "recording"), ("policy", "policy")]:
+        for mode, label in [("follow", "follow"), ("record", "recording"), ("policy", "policy")]:
             self.create_service(
                 Trigger, "/lekiwi/start_" + label, lambda req, res, name=mode: self._start_task(name, res)
             )
@@ -124,6 +121,17 @@ class BridgeNode(Node):
     def _command(self, method, *args):
         try:
             method(*args)
+        except ValueError as exc:
+            self.get_logger().warning(str(exc), throttle_duration_sec=2.0)
+
+    def _arm(self, message):
+        # position in radians. velocity (rad/s), when given, is one speed cap for every joint of the message;
+        # the host writes it into the servos.
+        try:
+            speed = math.degrees(message.velocity[0]) if len(message.velocity) else 0.0
+            if len(message.velocity) not in (0, len(message.name)) or len(set(message.velocity)) > 1:
+                raise ValueError("velocity must hold one speed (rad/s) for every joint, or be empty")
+            self.controller.arm(message.name, message.position, time.monotonic(), speed)
         except ValueError as exc:
             self.get_logger().warning(str(exc), throttle_duration_sec=2.0)
 
@@ -207,6 +215,9 @@ class BridgeNode(Node):
 
     def _tick(self):
         now = time.monotonic()
+        if self.controller.follow_expired(now):
+            self.get_logger().warning("Follow input timed out; stopped following and returned control to ROS")
+            self._select("ros", Trigger.Response())
         frames = self.transport.receive_observation()
         if frames:
             try:
@@ -225,10 +236,13 @@ class BridgeNode(Node):
                     images[name] = image
                 self.controller.observe(state, now)
                 self._publish_observation(state, images)
-                self.transport.relay_observation(self.controller.mode, frames)
+                relay = "record" if self.controller.mode == "follow" else self.controller.mode
+                self.transport.relay_observation(relay, frames)
             except (ValueError, cv2.error) as exc:
                 self.get_logger().warning("Rejected observation: " + str(exc), throttle_duration_sec=2.0)
         for source, command in self.transport.external_commands():
+            if source == "record" and self.controller.mode == "follow":
+                source = "follow"
             self.controller.external(source, command, now)
         if self.tasks is not None:
             retired_mode = self.tasks.mode

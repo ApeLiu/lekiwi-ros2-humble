@@ -1,4 +1,8 @@
-"""Synthetic host with the exact upstream wire protocol. Contains no hardware imports."""
+"""Synthetic host with the exact upstream wire protocol. Contains no hardware imports.
+
+Like the real host and its servos: an arm joint runs to its goal at no more than the action's speed cap
+(`arm_goal_speed`, deg/s), and jumps to it when the action carries none.
+"""
 
 import json
 import signal
@@ -6,7 +10,7 @@ import time
 import cv2
 import numpy as np
 import zmq
-from .core import POSITION_KEYS
+from .core import GOAL_SPEED_KEY, POSITION_KEYS, VELOCITY_KEYS
 
 
 def main():
@@ -26,18 +30,28 @@ def main():
     observation.bind("tcp://127.0.0.1:5656")
     state = dict(zip(POSITION_KEYS, [0.0, 0.0, 0.0, 0.0, 0.0, 50.0]))
     state.update({"x.vel": 0.0, "y.vel": 0.0, "theta.vel": 0.0})
+    goals, speed = dict(state), 0.0
     rgb = np.zeros((240, 320, 3), dtype=np.uint8)
     rgb[:, :, 0] = 180
     rgb[:, :160, 1] = 100
     jpeg = cv2.imencode(".jpg", rgb)[1].tobytes()
-    last_command = time.monotonic()
+    last_command = previous = time.monotonic()
     try:
         while not stopped:
             while command.poll(0):
-                state.update(command.recv_json())
+                action = command.recv_json()
+                speed = action.get(GOAL_SPEED_KEY, 0.0)
+                goals.update({k: v for k, v in action.items() if k in POSITION_KEYS})
+                state.update({k: action[k] for k in VELOCITY_KEYS if k in action})
                 last_command = time.monotonic()
             if time.monotonic() - last_command > 0.5:
                 state.update({"x.vel": 0.0, "y.vel": 0.0, "theta.vel": 0.0})
+            now = time.monotonic()
+            for key in POSITION_KEYS[:-1]:  # the cap is for the arm joints; the gripper jumps to its goal
+                step = speed * (now - previous) if speed else float("inf")
+                state[key] += max(-step, min(step, goals[key] - state[key]))
+            state[POSITION_KEYS[-1]] = goals[POSITION_KEYS[-1]]
+            previous = now
             try:
                 observation.send_multipart(
                     [json.dumps(state | {"_cams": ["front", "wrist"]}).encode(), jpeg, jpeg], zmq.NOBLOCK

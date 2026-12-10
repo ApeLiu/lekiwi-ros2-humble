@@ -1,4 +1,4 @@
-"""Owned recording/policy processes. ROS callbacks never block waiting for a child."""
+"""Owned follow, recording and policy processes. ROS callbacks never wait for a child."""
 
 import json
 import os
@@ -13,7 +13,7 @@ class TaskManager:
         self.python, self.runner, self.config = python, runner, config
         # Empty python/runner/log_dir means: resolve from the runtime config in start().
         self.log_dir = Path(log_dir) if log_dir else None
-        self.ports = {"record": record_ports, "policy": policy_ports}
+        self.ports = {"follow": record_ports, "record": record_ports, "policy": policy_ports}
         self.proc = None
         self.mode, self.stopping_at, self.log, self.log_path = None, None, None, None
         self.last_exit = None
@@ -23,11 +23,11 @@ class TaskManager:
         if self.proc is not None:
             raise ValueError("A task is running or still stopping; wait for its exit before switching")
         if mode not in self.ports:
-            raise ValueError("Expected record or policy")
+            raise ValueError("Expected follow, record or policy")
         try:
             cfg = json.loads(Path(self.config).read_text())
-            if mode == "record" and (not cfg.get("leader_port") or not Path(cfg["leader_port"]).exists()):
-                raise ValueError("Configure an existing SO101 leader_port before recording")
+            if mode in ("follow", "record") and (not cfg.get("leader_port") or not Path(cfg["leader_port"]).exists()):
+                raise ValueError("Configure an existing SO101 leader_port before starting teleoperation")
             if mode == "policy" and (not cfg.get("policy_path") or not Path(cfg["policy_path"]).is_dir()):
                 raise ValueError(
                     "Configure an existing local pretrained_model directory before policy execution"

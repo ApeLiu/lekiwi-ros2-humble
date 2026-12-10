@@ -16,6 +16,7 @@
 
 import logging
 import time
+from dataclasses import replace
 from functools import cached_property
 from typing import Any
 
@@ -47,26 +48,45 @@ class LeKiwi(Robot):
     def __init__(self, config: LeKiwiConfig):
         super().__init__(config)
         self.config = config
+
         norm_mode_body = MotorNormMode.DEGREES if config.use_degrees else MotorNormMode.RANGE_M100_100
-        self.bus = SerialMotorsBus(
-            port=self.config.port,
-            motors={
-                # arm
-                "arm_shoulder_pan": Motor(1, "sts3215", norm_mode_body),
-                "arm_shoulder_lift": Motor(2, "sts3215", norm_mode_body),
-                "arm_elbow_flex": Motor(3, "sts3215", norm_mode_body),
-                "arm_wrist_flex": Motor(4, "sts3215", norm_mode_body),
-                "arm_wrist_roll": Motor(5, "sts3215", norm_mode_body),
-                "arm_gripper": Motor(6, "sts3215", MotorNormMode.RANGE_0_100),
-                # base
+
+        motors = {
+            # arm
+            "arm_shoulder_pan": Motor(1, "sts3215", norm_mode_body),
+            "arm_shoulder_lift": Motor(2, "sts3215", norm_mode_body),
+            "arm_elbow_flex": Motor(3, "sts3215", norm_mode_body),
+            "arm_wrist_flex": Motor(4, "sts3215", norm_mode_body),
+            "arm_wrist_roll": Motor(5, "sts3215", norm_mode_body),
+            "arm_gripper": Motor(6, "sts3215", MotorNormMode.RANGE_0_100),
+        }
+
+        if self.config.use_base:
+            motors.update({
                 "base_left_wheel": Motor(7, "sts3215", MotorNormMode.RANGE_M100_100),
                 "base_back_wheel": Motor(8, "sts3215", MotorNormMode.RANGE_M100_100),
                 "base_right_wheel": Motor(9, "sts3215", MotorNormMode.RANGE_M100_100),
-            },
-            calibration=self.calibration,
+            })
+
+        active_calibration = {
+            name: calibration
+            for name, calibration in self.calibration.items()
+            if name in motors
+        }
+
+        self.bus = SerialMotorsBus(
+            port=self.config.port,
+            motors=motors,
+            calibration=active_calibration,
         )
-        self.arm_motors = [motor for motor in self.bus.motors if motor.startswith("arm")]
-        self.base_motors = [motor for motor in self.bus.motors if motor.startswith("base")]
+
+        self.arm_motors = [
+            motor for motor in self.bus.motors if motor.startswith("arm")
+        ]
+        self.base_motors = [
+            motor for motor in self.bus.motors if motor.startswith("base")
+        ]
+
         depth_cameras = [name for name, cfg in config.cameras.items() if getattr(cfg, "use_depth", False)]
         if depth_cameras:
             raise NotImplementedError(
@@ -74,6 +94,8 @@ class LeKiwi(Robot):
                 "The host/client transport only carries color frames."
             )
         self.cameras = make_cameras_from_configs(config.cameras)
+        # Set in configure(): the servos' Goal_Speed unit and start-up value, and the cap written last.
+        self.speed_unit, self.full_goal_speed, self.goal_speed = None, None, None
 
     @property
     def _state_ft(self) -> dict[str, type]:
@@ -111,9 +133,14 @@ class LeKiwi(Robot):
         return self.bus.is_connected and all(cam.is_connected for cam in self.cameras.values())
 
     @check_if_already_connected
-    def connect(self, calibrate: bool = True) -> None:
+    def connect(self, calibrate: bool = True, *, allow_calibration_prompt: bool = True) -> None:
+        if calibrate and self.calibration:
+            self._wrist_roll_range(self.calibration)
         self.bus.connect()
         if not self.is_calibrated and calibrate:
+            if not allow_calibration_prompt:
+                self.bus.disconnect(disable_torque=False)
+                raise ValueError("Motor calibration does not match the saved LeKiwi file. Check it before starting real mode.")
             logger.info(
                 "Mismatch between calibration values in the motor and the calibration file or no calibration file found"
             )
@@ -127,15 +154,69 @@ class LeKiwi(Robot):
 
     @property
     def is_calibrated(self) -> bool:
-        return self.bus.is_calibrated
+        actual = self.bus.read_calibration()
+        if actual.keys() != self.bus.calibration.keys():
+            return False
+        # Wheel feedback uses velocity only. Feetech can report a different
+        # homing offset after the wheel enters velocity mode.
+        for wheel in self.base_motors:
+            actual[wheel] = replace(actual[wheel], homing_offset=self.calibration[wheel].homing_offset)
+        return all(self.bus._same_calibration(name, value) for name, value in actual.items())
+
+    def _wrist_roll_range(self, calibration: dict[str, MotorCalibration]) -> tuple[int, int, int]:
+        roll = calibration.get("arm_wrist_roll")
+        encoder_max = self.bus.resolution(self.bus.motors["arm_wrist_roll"].model) - 1
+        if roll is None or not 0 < roll.range_min < roll.range_max < encoder_max:
+            raise ValueError(
+                "arm_wrist_roll needs a measured range inside the encoder limits. "
+                "Use ros2_ws/scripts/calibrate_wrist_roll.py for an already calibrated LeKiwi."
+            )
+        return roll.range_min, roll.range_max, encoder_max
+
+    def _keep_calibration_file(self, bus) -> bool:
+        active_calibration = {
+            name: calibration
+            for name, calibration in self.calibration.items()
+            if name in bus.motors
+        }
+
+        if active_calibration:
+            user_input = input(
+                f"Press ENTER to use provided calibration file associated with the id {self.id}, "
+                "or type 'c' and press ENTER to run calibration: "
+            )
+
+            if user_input.strip().lower() != "c":
+                logger.info(
+                    f"Writing calibration file associated with the id {self.id} to the motors"
+                )
+                bus.disable_torque()
+                bus.write_calibration(active_calibration)
+                return True
+
+        logger.info(f"\nRunning calibration of {self}")
+        return False
 
     def calibrate(self) -> None:
-        if self._keep_calibration_file(self.bus):
-            return
+        inactive_calibration = {
+            name: calibration
+            for name, calibration in self.calibration.items()
+            if name not in self.bus.motors
+        }
+
+        if self.calibration:
+            try:
+                self._wrist_roll_range(self.calibration)
+            except ValueError:
+                logger.info("Measuring the wrist roll because its saved range reaches the encoder boundary.")
+            else:
+                if self._keep_calibration_file(self.bus):
+                    return
 
         arm_calibration = self.bus.record_calibration(
-            "position", full_turn_motors=["arm_wrist_roll"], motors=self.arm_motors
+            "position", full_turn_motors=[], motors=self.arm_motors
         )
+        self._wrist_roll_range(arm_calibration)
         # The wheels turn endlessly: no homing, the whole encoder.
         wheels_calibration = {
             name: MotorCalibration(
@@ -148,8 +229,14 @@ class LeKiwi(Robot):
             for name, motor in self.bus.motors.items()
             if name in self.base_motors
         }
-        self.calibration = arm_calibration | wheels_calibration
-        self.bus.write_calibration(self.calibration)
+
+        active_calibration = arm_calibration | wheels_calibration
+
+        # Preserve calibration of motors not connected in this session.
+        self.calibration = inactive_calibration | active_calibration
+
+        # Write only calibration for motors present on the bus.
+        self.bus.write_calibration(active_calibration)
         self._save_calibration()
         print("Calibration saved to", self.calibration_fpath)
 
@@ -158,18 +245,60 @@ class LeKiwi(Robot):
         # We assume that at connection time, arm is in a rest position,
         # and torque can be safely disabled to run calibration.
         self.bus.disable_torque()
+        torque = self.bus.sync_read("Max_Torque_Limit", self.arm_motors, normalize=False)
+        print("Max_Torque_Limit =", torque)
         self.bus.configure_motors()
         for name in self.arm_motors:
             self.bus.set_operating_mode("position", name)
             # Set P_Coefficient to lower value to avoid shakiness (Default is 32)
-            self.bus.write("P_Coefficient", name, 16)
+            self.bus.write("P_Coefficient", name, 32)
             # Set I_Coefficient and D_Coefficient to default value 0 and 32
             self.bus.write("I_Coefficient", name, 0)
             self.bus.write("D_Coefficient", name, 32)
 
-        self.bus.set_operating_mode("velocity", self.base_motors)
+        if self.base_motors:
+            self.bus.set_operating_mode("velocity", self.base_motors)
 
+        # Every arm servo holds where it is when torque comes on. A servo that was power-cycled holds goal 0,
+        # an end of its range in degree mode; one that kept its power holds the last goal of the previous run.
+        present = self.bus.sync_read("Present_Position", self.arm_motors, normalize=False)
+        roll_position = present["arm_wrist_roll"]
+        if (bounds := self.calibration.get("arm_wrist_roll")) and not bounds.range_min <= roll_position <= bounds.range_max:
+            raise ValueError("arm_wrist_roll is outside its calibrated range. Return it to the middle with power off.")
+        self.bus.sync_write("Goal_Position", present, normalize=False)
+        # Goal_Speed: its unit per servo (Phase bit 2: 1 step/s, or 50 = 0.732 rpm when clear) and the value
+        # the servos have now, which is what an action without a speed cap restores.
+        self.speed_unit = {
+            motor: 1 if self.bus.read("Phase", motor, normalize=False) & 4 else 50
+            for motor in self.arm_motors
+            if motor != "arm_gripper"
+        }
+        # 用明确的满速值,不再信任连接时读回的值
+        FULL_SPEED_DEGPS = 2000  # 解除限速时使用的目标速度(deg/s),可调;写超会饱和到物理最大速度
+        self.full_goal_speed = {
+            motor: int(round(FULL_SPEED_DEGPS * 4096 / 360 / unit))
+            for motor, unit in self.speed_unit.items()
+        }
+        print("full_goal_speed =", self.full_goal_speed)
         self.bus.enable_torque()
+
+    def _set_goal_speed(self, degps):
+        """Cap how fast the arm joints run to a goal position (deg/s); 0 lifts the cap.
+
+        The cap lives in the servos (Goal_Speed), so it is written only when it changes. Recording and
+        policy actions carry none, so they also lift a cap left behind by the ROS keyboard teleop.
+        """
+        degps = max(0.0, min(float(degps), 2000.0))
+        if degps == self.goal_speed:
+            return
+        raw = (
+            self.full_goal_speed
+            if degps == 0
+            else {motor: int(round(degps * 4096 / 360 / unit)) for motor, unit in self.speed_unit.items()}
+        )
+        # Before the goal positions of the same action, so they are run under the new cap.
+        self.bus.sync_write("Goal_Speed", raw)
+        self.goal_speed = degps
 
     def setup_motors(self) -> None:
         self.bus.setup_motors([*reversed(self.arm_motors), *reversed(self.base_motors)])
@@ -310,15 +439,24 @@ class LeKiwi(Robot):
         arm_pos = self.bus.sync_read(
             "Present_Position", self.arm_motors, num_retry=self.config.num_read_retries
         )
-        base_wheel_vel = self.bus.sync_read(
-            "Present_Velocity", self.base_motors, num_retry=self.config.num_read_retries
-        )
+        if self.base_motors:
+            base_wheel_vel = self.bus.sync_read(
+                "Present_Velocity",
+                self.base_motors,
+                num_retry=self.config.num_read_retries,
+            )
 
-        base_vel = self._wheel_raw_to_body(
-            base_wheel_vel["base_left_wheel"],
-            base_wheel_vel["base_back_wheel"],
-            base_wheel_vel["base_right_wheel"],
-        )
+            base_vel = self._wheel_raw_to_body(
+                base_wheel_vel["base_left_wheel"],
+                base_wheel_vel["base_back_wheel"],
+                base_wheel_vel["base_right_wheel"],
+            )
+        else:
+            base_vel = {
+                "x.vel": 0.0,
+                "y.vel": 0.0,
+                "theta.vel": 0.0,
+            }
 
         arm_state = {f"{k}.pos": v for k, v in arm_pos.items()}
 
@@ -354,32 +492,47 @@ class LeKiwi(Robot):
         arm_goal_pos = {k: v for k, v in action.items() if k.endswith(".pos")}
         base_goal_vel = {k: v for k, v in action.items() if k.endswith(".vel")}
 
-        base_wheel_goal_vel = self._body_to_wheel_raw(
-            base_goal_vel["x.vel"], base_goal_vel["y.vel"], base_goal_vel["theta.vel"]
-        )
+        base_wheel_goal_vel = None
 
-        # Cap goal position when too far away from present position.
-        # /!\ Slower fps expected due to reading from the follower.
-        if self.config.max_relative_target is not None:
-            present_pos = self.bus.sync_read(
-                "Present_Position", self.arm_motors, num_retry=self.config.num_read_retries
+        if self.base_motors:
+            base_wheel_goal_vel = self._body_to_wheel_raw(
+                base_goal_vel["x.vel"],
+                base_goal_vel["y.vel"],
+                base_goal_vel["theta.vel"],
             )
-            # `arm_goal_pos` is keyed with the ".pos" suffix, `present_pos` with bare motor names.
-            goal_present_pos = {
-                key: (g_pos, present_pos[key.removesuffix(".pos")]) for key, g_pos in arm_goal_pos.items()
-            }
-            arm_safe_goal_pos = ensure_safe_goal_position(goal_present_pos, self.config.max_relative_target)
-            arm_goal_pos = arm_safe_goal_pos
 
-        # Send goal position to the actuators
-        arm_goal_pos_raw = {k.replace(".pos", ""): v for k, v in arm_goal_pos.items()}
-        self.bus.sync_write("Goal_Position", arm_goal_pos_raw)
-        self.bus.sync_write("Goal_Velocity", base_wheel_goal_vel)
+        if arm_goal_pos:
+            if self.config.max_relative_target is not None:
+                present_pos = self.bus.sync_read(
+                    "Present_Position", self.arm_motors, num_retry=self.config.num_read_retries
+                )
+                goal_present_pos = {
+                    key: (goal, present_pos[key.removesuffix(".pos")]) for key, goal in arm_goal_pos.items()
+                }
+                arm_goal_pos = ensure_safe_goal_position(goal_present_pos, self.config.max_relative_target)
+            roll_key = "arm_wrist_roll.pos"
+            if roll_key in arm_goal_pos:
+                minimum, maximum, encoder_max = self._wrist_roll_range(self.calibration)
+                # Degree-mode conversion does not apply calibrated position limits.
+                if self.config.use_degrees:
+                    bound = (maximum - minimum) * 180 / encoder_max
+                    arm_goal_pos[roll_key] = max(-bound, min(bound, arm_goal_pos[roll_key]))
+            self._set_goal_speed(action.get("arm_goal_speed", 0.0))
+            self.bus.sync_write("Goal_Position", {k.removesuffix(".pos"): v for k, v in arm_goal_pos.items()})
+        if self.base_motors:
+            self.bus.sync_write("Goal_Velocity", base_wheel_goal_vel)
 
         return {**arm_goal_pos, **base_goal_vel}
 
     def stop_base(self):
-        self.bus.sync_write("Goal_Velocity", dict.fromkeys(self.base_motors, 0), num_retry=5)
+        if not self.base_motors:
+            return
+
+        self.bus.sync_write(
+            "Goal_Velocity",
+            dict.fromkeys(self.base_motors, 0),
+            num_retry=5,
+        )
         logger.info("Base motors stopped")
 
     @check_if_not_connected

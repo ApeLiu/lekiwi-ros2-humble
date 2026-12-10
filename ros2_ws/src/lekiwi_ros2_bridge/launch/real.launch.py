@@ -32,7 +32,13 @@ def _launch_setup(context):
         sigterm_timeout="40",
         sigkill_timeout="5",
         output="screen",
-        parameters=[{"task_config": config, "allow_tasks": True}],
+        parameters=[{
+            "task_config": config,
+            "allow_tasks": True,
+            "expected_cameras": cfg.get("camera_roles", ["front", "wrist"]),
+            # 0 = no global Goal_Speed cap during follow (see core.FOLLOW_ARM_SPEED).
+            "follow_arm_speed": cfg.get("follow_arm_speed", 0.0),
+        }],
     )
     return [
         host,

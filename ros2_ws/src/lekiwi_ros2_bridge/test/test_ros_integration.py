@@ -18,7 +18,7 @@ from rclpy.qos import qos_profile_sensor_data
 from geometry_msgs.msg import Twist
 from sensor_msgs.msg import Image, JointState
 from std_msgs.msg import Float64
-from std_srvs.srv import SetBool
+from std_srvs.srv import SetBool, Trigger
 import zmq
 
 from lekiwi_ros2_bridge.bridge_node import BridgeNode
@@ -31,7 +31,8 @@ def free_port():
         return s.getsockname()[1]
 
 
-def test_ros_commands_images_timeout_and_estop():
+@pytest.mark.parametrize("camera_roles", [["front", "wrist"], ["wrist"]])
+def test_ros_commands_images_timeout_and_estop(camera_roles):
     ports = [free_port() for _ in range(6)]
     stop = threading.Event()
     received = Queue()
@@ -57,7 +58,8 @@ def test_ros_commands_images_timeout_and_estop():
                     state.update(action)
                 try:
                     obs.send_multipart(
-                        [json.dumps(state | {"_cams": ["front", "wrist"]}).encode(), jpeg, jpeg], zmq.NOBLOCK
+                        [json.dumps(state | {"_cams": camera_roles}).encode(), *([jpeg] * len(camera_roles))],
+                        zmq.NOBLOCK,
                     )
                 except zmq.Again:
                     pass
@@ -85,14 +87,14 @@ def test_ros_commands_images_timeout_and_estop():
                 ],
                 ports,
             )
-        ]
+        ] + [Parameter("expected_cameras", value=camera_roles)]
     )
     probe = Node("lekiwi_integration_probe")
     executor = SingleThreadedExecutor()
     executor.add_node(bridge)
     executor.add_node(probe)
     images, joints, gripper = [], [], []
-    probe.create_subscription(Image, "/camera/front/image_raw", images.append, qos_profile_sensor_data)
+    probe.create_subscription(Image, f"/camera/{camera_roles[0]}/image_raw", images.append, qos_profile_sensor_data)
     probe.create_subscription(JointState, "/joint_states", joints.append, 10)
     probe.create_subscription(Float64, "/lekiwi/gripper/state", gripper.append, 10)
     twist_pub = probe.create_publisher(Twist, "/cmd_vel", 10)
@@ -154,6 +156,35 @@ def test_ros_commands_images_timeout_and_estop():
         ):
             bridge._tick()
         assert bridge.controller.action(time.monotonic())["x.vel"] == 0.1
+
+        if camera_roles == ["wrist"]:
+            bridge.allow_tasks = True
+            start_follow = probe.create_client(Trigger, "/lekiwi/start_follow")
+            stop_follow = probe.create_client(Trigger, "/lekiwi/stop_follow")
+            with patch.object(bridge.tasks, "start") as start_worker, zmq.Context() as relay:
+                command = relay.socket(zmq.PUSH)
+                observation = relay.socket(zmq.PULL)
+                command.connect(f"tcp://127.0.0.1:{ports[2]}")
+                observation.connect(f"tcp://127.0.0.1:{ports[3]}")
+                try:
+                    future = start_follow.call_async(Trigger.Request())
+                    until(future.done)
+                    assert future.result().success
+                    start_worker.assert_called_once_with("follow")
+                    until(lambda: observation.poll(0))
+                    state = json.loads(observation.recv_multipart()[0])
+                    state[POSITION_KEYS[2]] = 25.0
+                    state["x.vel"] = 0.1
+                    command.send_json(state)
+                    until(lambda: joints[-1].position[2] == pytest.approx(math.radians(25.0)))
+                    # Follow commands relay the keyboard base velocity (bounded + watchdog protected).
+                    assert bridge.controller.action(time.monotonic())["x.vel"] == 0.1
+                    future = stop_follow.call_async(Trigger.Request())
+                    until(future.done)
+                    assert future.result().success and bridge.controller.mode == "ros"
+                finally:
+                    command.close(0)
+                    observation.close(0)
     finally:
         bridge.close()
         executor.remove_node(bridge)
