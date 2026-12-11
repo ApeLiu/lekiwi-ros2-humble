@@ -140,9 +140,11 @@ def main(cfg: LeKiwiServerConfig) -> None:
     except KeyboardInterrupt:
         print("Keyboard interrupt received. Exiting...")
     finally:
-        print("Shutting down Lekiwi Host.")
-        robot.disconnect()
-        host.disconnect()
+        logging.info("Shutting down Lekiwi Host.")
+        try:
+            robot.disconnect()
+        finally:
+            host.disconnect()
 
     logging.info("Finished LeKiwi cleanly")
 

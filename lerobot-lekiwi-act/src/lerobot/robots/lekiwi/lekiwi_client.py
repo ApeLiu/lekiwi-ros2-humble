@@ -313,7 +313,7 @@ class LeKiwiClient(Robot):
             theta_cmd -= theta_speed
         return {
             "x.vel": x_cmd,
-            "y.vel": y_cmd,
+            "y.vel": -y_cmd if self.config.keyboard_invert_strafe else y_cmd,
             "theta.vel": theta_cmd,
         }
 

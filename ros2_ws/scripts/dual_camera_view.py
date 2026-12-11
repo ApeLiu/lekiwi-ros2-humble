@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """在单个 OpenCV 窗口里同时显示 LeKiwi 的前视与腕部相机画面。
 
-桥接层把 host 发来的 JPEG 解码后发布为 sensor_msgs/Image：
-    /camera/front/image_raw
-    /camera/wrist/image_raw
+默认直接订阅桥接层转发的 JPEG：
+    /camera/front/image_raw/compressed
+    /camera/wrist/image_raw/compressed
+加 --raw 使用 sensor_msgs/Image 原图话题。
 本脚本只订阅、不打开相机设备，因此可以和 start.sh real 同时运行。
 消息声明为 rgb8，显示前转成 BGR；若颜色异常可加 --no-swap。
 
@@ -24,7 +25,7 @@ import numpy as np
 import rclpy
 from rclpy.node import Node
 from rclpy.qos import HistoryPolicy, QoSProfile, ReliabilityPolicy
-from sensor_msgs.msg import Image
+from sensor_msgs.msg import CompressedImage, Image
 
 ROLES = ("front", "wrist")
 WINDOW = "LeKiwi dual camera"
@@ -38,23 +39,38 @@ CAMERA_QOS = QoSProfile(
 
 
 class Viewer(Node):
-    def __init__(self, no_swap):
+    def __init__(self, no_swap, raw=False):
         super().__init__("lekiwi_dual_camera_view")
         self.no_swap = no_swap
         self.frames = {role: None for role in ROLES}
         self.stamps = {role: 0.0 for role in ROLES}
         self.counts = {role: 0 for role in ROLES}
         self.rates = {role: 0.0 for role in ROLES}
+        msg_type, suffix, callback = (Image, "", self._on_image) if raw else (
+            CompressedImage, "/compressed", self._on_jpeg
+        )
         for role in ROLES:
             self.create_subscription(
-                Image,
-                f"/camera/{role}/image_raw",
-                lambda msg, r=role: self._on_image(r, msg),
+                msg_type,
+                f"/camera/{role}/image_raw{suffix}",
+                lambda msg, r=role: callback(r, msg),
                 CAMERA_QOS,
             )
 
+    def _on_jpeg(self, role, msg):
+        if not msg.data:
+            return
+        try:
+            array = cv2.imdecode(np.frombuffer(msg.data, dtype=np.uint8), cv2.IMREAD_COLOR)
+        except cv2.error:
+            return
+        if array is None:
+            return
+        if not self.no_swap:
+            array = cv2.cvtColor(array, cv2.COLOR_RGB2BGR)
+        self._store_frame(role, array)
+
     def _on_image(self, role, msg):
-        channels = 3
         try:
             if msg.encoding not in ("rgb8", "bgr8", "rgba8", "bgra8"):
                 return
@@ -69,6 +85,9 @@ class Viewer(Node):
                                  else cv2.COLOR_BGRA2BGR)
         elif msg.encoding == "rgb8" and not self.no_swap:
             array = cv2.cvtColor(array, cv2.COLOR_RGB2BGR)
+        self._store_frame(role, array)
+
+    def _store_frame(self, role, array):
         self.frames[role] = np.ascontiguousarray(array)
         self.stamps[role] = time.monotonic()
         self.counts[role] += 1
@@ -109,6 +128,7 @@ def main():
     parser.add_argument("--layout", choices=("horizontal", "vertical"), default="horizontal")
     parser.add_argument("--refresh", type=float, default=30.0, help="窗口刷新率上限（Hz）")
     parser.add_argument("--stale", type=float, default=2.0, help="超过多少秒没收到帧就显示 NO SIGNAL")
+    parser.add_argument("--raw", action="store_true", help="订阅原图而非 JPEG，用于对照或旧版桥接")
     parser.add_argument("--no-swap", action="store_true", help="不做 RGB->BGR 转换（颜色异常时试这个）")
     parser.add_argument(
         "--close-grace", type=float, default=3.0,
@@ -129,7 +149,8 @@ def main():
         flush=True,
     )
     rclpy.init()
-    node = Viewer(args.no_swap)
+    node = Viewer(args.no_swap, raw=args.raw)
+    print(f"Preview transport: {'raw' if args.raw else 'JPEG'}", flush=True)
     cv2.namedWindow(WINDOW, cv2.WINDOW_NORMAL)
     print("Dual camera viewer: ESC or close the window to quit. Q is reserved for the follow task.", flush=True)
     startup_visible = cv2.getWindowProperty(WINDOW, cv2.WND_PROP_VISIBLE)

@@ -107,6 +107,34 @@ bash /home/liushixun/Projects/lekiwi-ros2-humble/ros2_ws/scripts/start.sh real
 
 `camera_roles` 同时决定 host 连接哪些相机、以及桥接层期望的相机列表（`expected_cameras`），两边读同一份配置、必须一致。某路相机临时读不出帧时，可设为 `["wrist"]`（或 `["front"]`）只挂一路，或设为 `[]` 完全不挂相机（纯控制模式）；host 会只发送状态帧，桥接层照常发布关节/夹爪/速度。跟随和键盘底盘本身不需要相机，只有采集数据集才需要双相机。恢复双相机时改回 `["front", "wrist"]`，并先修好对应相机。
 
+## 从臂夹爪限扭和接触检测
+
+`config/runtime.json` 的 `gripper` 配置只作用于从臂 ID 6。主控在使能力矩前写入并回读运行时 `Torque_Limit`，上限不会高于舵机里的 `Max_Torque_Limit`。主臂遥操、键盘、采集和 ACT 共用该驱动，标定文件和舵机 EEPROM 中的限扭配置不变。修改参数后重启实机主控。
+
+| 参数 | 默认值和含义 |
+|---|---|
+| `torque_limit_percent` / `hold_torque_limit_percent` | `20` / `10`，普通开合及夹住后两种运行时上限，单位是寄存器百分比 |
+| `contact_current_ma` / `contact_load_percent` | `300` / `15`，相电流 mA 和负载百分比，达到任一项才进入接触判断 |
+| `contact_time_s` / `stationary_tolerance` | `0.2` 秒内开度变化不超过 `0.5` 个百分点 |
+| `closing_error` / `hold_offset` | 请求开度比实际开度小至少 `2.0` 个百分点才可能判为接触。接触后以实测开度再收 `1.2` 个百分点作为保持目标。张开请求超过接触位置约 `2.0` 个百分点或请求全开时解除保持 |
+
+开度 `0` 为闭合、`100` 为张开。实车首次使用先确认开合方向。主控大约每秒输出一次 `Gripper ID 6` 的开度、目标、相电流、负载和保持状态，并在确认接触时输出 `contact`。负载反馈和电流需要用实物验证，无法直接换算成夹爪指尖的力。反馈异常时阻止继续加压，有新鲜开度时仍可张开。观察到 `feedback/limit error` 或启动时 `Torque_Limit` 回读失败时，先排查接线、型号或固件。
+
+先用实机模式单独测试夹爪，保持主臂跟随和底盘遥操关闭。在连接同一 ROS 域的终端运行：
+
+```bash
+ros2 topic pub --once /lekiwi/gripper/command std_msgs/msg/Float64 '{data: 75.0}'
+ros2 topic pub --once /lekiwi/gripper/command std_msgs/msg/Float64 '{data: 0.0}'
+```
+
+先空夹，确认实测开度随指令变化，接近闭合目标时通常不会判为接触。再张开，将轻质积木放在桌面上，手离开夹爪后发闭合命令。主控应出现 `contact`，保持状态变为 `holding=True`，随后发张开指令应松开。如果空夹就提前触发、实际夹住却检测不到，或保持时物体滑落，先保留两组开度、电流和负载日志，再调整阈值或保持上限。底盘静止，物体留在桌面上完成首轮验证。
+
+离线测试使用 LeRobot Python 和模拟舵机总线。在仓库根目录执行：
+
+```bash
+/home/liushixun/miniconda3/envs/lekiwi_act/bin/python -m unittest discover -s lerobot-lekiwi-act/tests -p test_lekiwi_gripper.py -v
+```
+
 ## ROS2 接口
 
 | 接口 | 类型 / 单位 |
@@ -116,6 +144,7 @@ bash /home/liushixun/Projects/lekiwi-ros2-humble/ros2_ws/scripts/start.sh real
 | `/joint_states` | 五个旋转关节状态，rad；不把归一化夹爪伪装为旋转关节 |
 | `/lekiwi/gripper/command`、`/lekiwi/gripper/state` | `std_msgs/Float64`，范围 0～100，与官方标定一致 |
 | `/camera/front/image_raw`、`/camera/wrist/image_raw` | `sensor_msgs/Image`，rgb8，传感器 QoS |
+| `/camera/front/image_raw/compressed`、`/camera/wrist/image_raw/compressed` | `sensor_msgs/CompressedImage`，转发主控的 JPEG，只保留最新一帧 |
 | `/lekiwi/base_velocity` | `geometry_msgs/TwistStamped`，轮速换算的底盘速度，不是定位或里程计 |
 | `/lekiwi/status` | JSON 字符串，连接状态、控制模式、急停、任务 PID/退出码和日志路径 |
 | `/lekiwi/use_ros`、`use_record`、`use_policy` | `std_srvs/Trigger`，切换控制来源并清空旧指令；后两者仅切换来源，不自动启动任务 |
@@ -149,6 +178,8 @@ ros2 service call /lekiwi/stop_follow std_srvs/srv/Trigger '{}'
 
 需要同时用键盘控制底盘时，把 `follow_keyboard_base` 设为 `true` 再启动跟随，不要另开独立键盘遥操窗口。主臂继续控制从臂；按住 W/S 前进/后退、A/D 左/右横移、Z/X 左/右旋转，松开即零速。轻点 R/F 升/降速度档，三档分别为 0.1/0.2/0.3 m/s 和 30/60/90°/s，默认最低档。按 Q 会先发送底盘零速再退出跟随。该功能使用 pynput 全局键盘监听，需要可用的 X11 桌面会话；Wayland 或无桌面环境会明确报错而不是假装已启用。
 
+本机 `runtime.json` 的 `keyboard_invert_strafe` 校正工作台和录制时 `A/D` 的横移方向。修改后重新启动跟随或录制任务即可生效。
+
 ### 肩摆（ID 1）零位差约 90° 的根治
 
 用 `follow_joint_offsets_degrees` 给肩摆加固定 -90° 虽然能对齐中位，但会把从臂目标推到原标定量程（约 ±119.5°）之外；主臂往一个方向转时，从臂会在仍有机械余量的位置被软件限位卡住，host 同时打印 `Relative goal position magnitude had to be clamped to be safe`。根治方式是只给从臂 ID 1 重新定零并放开整圈量程，而不是永久依赖软件偏移：
@@ -173,8 +204,8 @@ python ros2_ws/scripts/recenter_shoulder_pan.py --apply
 
 三件事可以同时跑：主臂控制从臂、键盘控制底盘、一个窗口显示前视与腕部画面。链路是
 `主臂 / 键盘 → follow 子进程 → ZMQ → 桥接层 → host → 舵机`，图像走另一条
-`host → ZMQ 观测 → 桥接层 → /camera/front/image_raw 与 /camera/wrist/image_raw → 查看器`，
-互不阻塞。查看器只订阅 ROS 话题、不打开相机设备，因此不会和 host 抢相机。
+`host → ZMQ 观测 → 桥接层 → /camera/{front,wrist}/image_raw/compressed → 查看器`。
+查看器默认接收主控生成的 JPEG，桥接层在有原图订阅者时才发送 `image_raw`。查看器只订阅 ROS 话题，因此不会和 host 抢相机。
 
 ### 一键启动
 
@@ -183,10 +214,12 @@ cd ~/Projects/lekiwi-ros2-humble
 bash ros2_ws/scripts/teleop_workbench.sh
 ```
 
-脚本依次完成：检查四个固定设备名与配置 → 恢复从臂标定到舵机 EEPROM（USB 插拔/掉电后旧值会回来）
+脚本依次完成：检查四个固定设备名与配置 → 只读核对主臂标定 → 恢复从臂标定到舵机 EEPROM
 → **双相机出帧自检** → 后台启动 `start.sh real` → 等 `Bridge ready` 后**重试** `/lekiwi/start_follow`
 直到 host 观测新鲜 → 打开双画面窗口。按 `Ctrl+C` 会依次停止跟随、画面窗口和实机链路。
 日志在 `logs/workbench/`。
+
+主臂标定与舵机存储不一致时，工作台会停止在标定检查，详情见 `logs/workbench/leader-calibration.log`。确认主臂装配未变、原标定文件有效后，在 `lekiwi_act` 环境执行 `lerobot-calibrate --teleop.type=so101_leader --teleop.port=/dev/lekiwi_leader --teleop.id=so101_leader`，提示时直接回车复用文件。恢复前先停止占用主臂串口的跟随或录制任务。
 
 **为什么需要重试**：`Bridge ready` 只表示桥接节点起来了，此时 host 还在连接两路相机
 （每路 warmup 最长 5 秒），尚未发送观测；`/lekiwi/start_follow` 会返回
@@ -210,7 +243,7 @@ bash ros2_ws/scripts/teleop_workbench.sh
 
 **画面窗口诊断**：查看器启动后有 3 秒宽限期，不会把「窗口还没被 X 映射出来」误判成用户关窗（旧版会一启动就退出，日志只有两行）。`logs/workbench/viewer.log` 会打印 OpenCV 版本、`DISPLAY`、启动时的窗口可见属性和退出原因（`ESC pressed` / `window closed` / `ROS shutdown`）。**OpenCV 4.5 的 GTK 后端不实现 `WND_PROP_VISIBLE`（实测恒返回 -1），窗口其实已经显示**；查看器检测到负值会自动禁用关窗检测并打印 `does not report WND_PROP_VISIBLE`，此时请用 **ESC** 退出，工作台只给一条提示，不再误报「窗口未出来」。只有属性 >= 0 且宽限期后仍不可见才会打印真正的警告；也可加 `--no-close-check` 完全禁用检测。
 
-**退出后关节锁死**：`Ctrl+C` 只给 launch 主进程发 `SIGINT`，而 ROS2 launch 关闭 host 用的是 `SIGTERM`；Python 收到 SIGTERM 默认立即终止、不执行 `finally`，于是 `LeKiwi.disconnect()` 不跑，舵机保持力矩（关节锁死），相机也来不及 `disconnect()`。`runtime/start_host.py` 现在把 SIGTERM 转成 `KeyboardInterrupt`，让官方 host 走 `except KeyboardInterrupt` + `finally`：`stop_base()` → `disable_torque()` → 相机关闭 → ZMQ 释放（**需重启 host 才生效**）。
+**退出后关节锁死**：启动器退出后，实机主控有时仍持有从臂串口，手动卸力脚本会打不开设备。工作台收尾会检查本次启动会话里的主控及桥接进程，逐个请求正常退出，然后确认它们已结束。主控处理退出信号时会释放舵机力矩、关闭相机和 ZeroMQ。若控制进程仍在，工作台会列出 PID，可以用 `fuser -v /dev/lekiwi_base` 核对串口占用。
 
 若仍锁死（例如进程被强杀、或用了旧 host），先**用手托住从臂**（松力矩后肩抬会带着整条手臂因重力下垂、并确认行程内无障碍），再在 conda `lekiwi_act` 环境运行：
 
@@ -242,8 +275,7 @@ python ros2_ws/scripts/dual_camera_view.py          # --layout vertical 可竖�
 
 窗口里每路显示实时帧率，某路断流会显示 `NO SIGNAL`。退出按 **ESC 或关闭窗口**，
 不要用 `Q`——`Q` 是跟随任务里「发零速并退出」的按键。若颜色不对加 `--no-swap`。
-也可以改用 `ros2 run rqt_image_view rqt_image_view` 分别看两个话题，或
-`ros2 topic hz /camera/front/image_raw` 确认数据在发。
+需要对照原图链路时给查看器加 `--raw`，或用 `ros2 run rqt_image_view rqt_image_view` 选择单路原图。查看器默认使用 JPEG，可用 `ros2 topic hz /camera/front/image_raw/compressed` 检查前视预览消息频率。
 
 **注意**：键盘底盘是 pynput 全局监听，遥操期间在别的窗口敲 `W/S/A/D/Z/X` 也会驱动底盘；
 需要敲命令时先按 `Q` 退出跟随。不要同时打开独立的键盘遥操窗口。`camera_roles` 为 `[]`

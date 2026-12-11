@@ -52,8 +52,10 @@ def main():
         raise SystemExit("Configure the actual robot_port in runtime.json; no device was opened.")
     from lerobot.robots.lekiwi import LeKiwi, LeKiwiConfig
     from lerobot.robots.lekiwi.config_lekiwi import LeKiwiHostConfig
+    from lerobot.robots.lekiwi.gripper import GripperConfig
     from lerobot.robots.lekiwi.lekiwi_host import LeKiwiServerConfig, main as run_host
 
+    gripper = cfg.get("gripper")
     robot_config = LeKiwiConfig(
         port=cfg["robot_port"],
         id=cfg["robot_id"],
@@ -61,6 +63,7 @@ def main():
         use_degrees=True,
         max_relative_target=cfg["max_relative_target_degrees"],
         use_base=cfg.get("use_base", True),
+        gripper=GripperConfig(**gripper) if gripper is not None else None,
     )
     if not LeKiwi(robot_config).calibration:
         raise SystemExit(
@@ -68,15 +71,15 @@ def main():
         )
     host = LeKiwiHostConfig(connection_time_s=cfg["host_duration_s"], max_loop_freq_hz=cfg["fps"])
 
-    # ROS2 launch 关闭子进程时发的是 SIGTERM，而 Python 收到 SIGTERM 会立即退出、
-    # 不执行 finally —— 结果 LeKiwi.disconnect() 不跑，舵机保持力矩（关节锁死），
-    # 相机也来不及 disconnect（内核留下 select() timeout 坏状态）。把 SIGTERM 转成
-    # KeyboardInterrupt，就能复用官方 host 的 `except KeyboardInterrupt` + `finally`
-    # 清理路径：stop_base -> disable_torque -> 相机关闭 -> ZMQ 释放。
-    def _sigterm_to_interrupt(_signum, _frame):
-        raise KeyboardInterrupt("SIGTERM received; shutting down cleanly")
+    # Translate shutdown signals into one interrupt. Subsequent launch/workbench
+    # signals must not interrupt the serial writes that release torque.
+    def _shutdown(_signum, _frame):
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        raise KeyboardInterrupt
 
-    signal.signal(signal.SIGTERM, _sigterm_to_interrupt)
+    signal.signal(signal.SIGINT, _shutdown)
+    signal.signal(signal.SIGTERM, _shutdown)
     inspect.unwrap(run_host)(LeKiwiServerConfig(robot=robot_config, host=host, allow_calibration_prompt=False))
 
 

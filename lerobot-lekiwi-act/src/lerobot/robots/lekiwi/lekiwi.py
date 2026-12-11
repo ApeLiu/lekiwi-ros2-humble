@@ -14,6 +14,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+from contextlib import ExitStack
 import logging
 import time
 from dataclasses import replace
@@ -30,6 +31,7 @@ from lerobot.utils.decorators import check_if_already_connected, check_if_not_co
 from ..robot import Robot
 from ..utils import ensure_safe_goal_position
 from .config_lekiwi import LeKiwiConfig
+from .gripper import GRIPPER_MOTOR, GRIPPER_POSITION, GripperProtection
 
 logger = logging.getLogger(__name__)
 
@@ -58,7 +60,7 @@ class LeKiwi(Robot):
             "arm_elbow_flex": Motor(3, "sts3215", norm_mode_body),
             "arm_wrist_flex": Motor(4, "sts3215", norm_mode_body),
             "arm_wrist_roll": Motor(5, "sts3215", norm_mode_body),
-            "arm_gripper": Motor(6, "sts3215", MotorNormMode.RANGE_0_100),
+            GRIPPER_MOTOR: Motor(6, "sts3215", MotorNormMode.RANGE_0_100),
         }
 
         if self.config.use_base:
@@ -96,6 +98,7 @@ class LeKiwi(Robot):
         self.cameras = make_cameras_from_configs(config.cameras)
         # Set in configure(): the servos' Goal_Speed unit and start-up value, and the cap written last.
         self.speed_unit, self.full_goal_speed, self.goal_speed = None, None, None
+        self.gripper = None
 
     @property
     def _state_ft(self) -> dict[str, type]:
@@ -280,6 +283,8 @@ class LeKiwi(Robot):
             for motor, unit in self.speed_unit.items()
         }
         print("full_goal_speed =", self.full_goal_speed)
+        if self.config.gripper is not None:
+            self.gripper = GripperProtection(self.bus, self.config.gripper, torque[GRIPPER_MOTOR])
         self.bus.enable_torque()
 
     def _set_goal_speed(self, degps):
@@ -439,6 +444,8 @@ class LeKiwi(Robot):
         arm_pos = self.bus.sync_read(
             "Present_Position", self.arm_motors, num_retry=self.config.num_read_retries
         )
+        if self.gripper is not None:
+            self.gripper.observe(arm_pos[GRIPPER_MOTOR])
         if self.base_motors:
             base_wheel_vel = self.bus.sync_read(
                 "Present_Velocity",
@@ -491,6 +498,10 @@ class LeKiwi(Robot):
 
         arm_goal_pos = {k: v for k, v in action.items() if k.endswith(".pos")}
         base_goal_vel = {k: v for k, v in action.items() if k.endswith(".vel")}
+        if self.gripper is not None and GRIPPER_POSITION in arm_goal_pos:
+            gripper_goal = self.gripper.goal(arm_goal_pos.pop(GRIPPER_POSITION))
+            if gripper_goal is not None:
+                arm_goal_pos[GRIPPER_POSITION] = gripper_goal
 
         base_wheel_goal_vel = None
 
@@ -519,6 +530,8 @@ class LeKiwi(Robot):
                     arm_goal_pos[roll_key] = max(-bound, min(bound, arm_goal_pos[roll_key]))
             self._set_goal_speed(action.get("arm_goal_speed", 0.0))
             self.bus.sync_write("Goal_Position", {k.removesuffix(".pos"): v for k, v in arm_goal_pos.items()})
+            if self.gripper is not None and GRIPPER_POSITION in arm_goal_pos:
+                self.gripper.target = arm_goal_pos[GRIPPER_POSITION]
         if self.base_motors:
             self.bus.sync_write("Goal_Velocity", base_wheel_goal_vel)
 
@@ -537,9 +550,10 @@ class LeKiwi(Robot):
 
     @check_if_not_connected
     def disconnect(self):
-        self.stop_base()
-        self.bus.disconnect(self.config.disable_torque_on_disconnect)
-        for cam in self.cameras.values():
-            cam.disconnect()
+        with ExitStack() as cleanup:
+            for cam in self.cameras.values():
+                cleanup.callback(cam.disconnect)
+            cleanup.callback(self.bus.disconnect, self.config.disable_torque_on_disconnect)
+            self.stop_base()
 
         logger.info(f"{self} disconnected.")

@@ -96,6 +96,7 @@ def test_record_saves_pending_frames_and_finalizes_on_stop(tmp_path, monkeypatch
         leader_port="fake",
         leader_id="leader",
         front_camera_size=[320, 240],
+        keyboard_invert_strafe=True,
         dataset_repo_id="local/test",
         fps=30,
         episodes=1,
@@ -105,6 +106,7 @@ def test_record_saves_pending_frames_and_finalizes_on_stop(tmp_path, monkeypatch
     module["record"](cfg, 5565, 5566)
     assert lifecycle == ["save", "finalize"]
     assert captured["client"].cameras == {"front": (320, 240)}
+    assert captured["client"].keyboard_invert_strafe
 
 
 @pytest.mark.parametrize("initial_angle", [0.0, None, float("nan")])
@@ -203,7 +205,7 @@ def test_follow_combines_keyboard_base_and_q_stops_immediately(monkeypatch):
         teleop_keys = {"quit": "q"}
 
         def __init__(self, config):
-            pass
+            assert config.keyboard_invert_strafe
 
         def connect(self):
             pass
@@ -271,6 +273,7 @@ def test_follow_combines_keyboard_base_and_q_stops_immediately(monkeypatch):
         module["follow"](dict(
             robot_id="robot", leader_port="leader", leader_id="leader", fps=30,
             follow_keyboard_base=True,
+            keyboard_invert_strafe=True,
         ), 5565, 5566)
     forward = base | {"x.vel": 0.1}
     assert commands == [

@@ -3,7 +3,7 @@
 #
 #   bash ros2_ws/scripts/teleop_workbench.sh
 #
-# 顺序：前置检查 -> 恢复从臂标定 -> 双相机出帧自检 -> 启动 host/bridge
+# 顺序：前置检查 -> 检查主臂、恢复从臂标定 -> 双相机出帧自检 -> 启动 host/bridge
 #       -> 启动 follow -> 打开双画面窗口。按 Ctrl+C 全部收尾。
 # 可选参数见 --help。这个脚本不替代手动流程，只是把屡次踩到的前置步骤固化。
 set -Eeuo pipefail
@@ -147,7 +147,13 @@ if [[ "$DO_VIEW" == 1 && -z "${DISPLAY:-}" ]]; then
     die "没有 DISPLAY，无法打开画面窗口。请在本机桌面终端运行，或加 --no-view 只启动控制链路。"
 fi
 
-# ---- 2. 恢复从臂标定（USB 插拔/掉电后 EEPROM 里的旧值会回来）--------------
+# ---- 2. 检查主臂，恢复从臂标定 --------------------------------------------
+say 2/6 "核对主臂标定"
+if ! "$TASK_PY" "$WS/scripts/check_calibration.py" --config "$CONFIG" --device leader \
+    | tee "$LOG_DIR/leader-calibration.log"; then
+    die "主臂标定检查失败，遥操未启动。查看 $LOG_DIR/leader-calibration.log。主臂装配未变时，可恢复已保存的主臂标定。"
+fi
+
 if [[ "$DO_RESTORE" == 1 ]]; then
     say 2/6 "恢复从臂标定到舵机 EEPROM"
     "$TASK_PY" "$WS/scripts/check_calibration.py" --config "$CONFIG" --restore \
@@ -226,29 +232,44 @@ HOST_PID=$!
 echo "host 日志：$HOST_LOG"
 
 VIEWER_PID=""
+workbench_session_pids() {
+    local pid state command
+    # setsid gives this launch its own session. The serial-owner process can survive its launcher.
+    while read -r pid state command; do
+        [[ "$state" != Z* ]] || continue
+        if [[ "$pid" == "$HOST_PID" || "$command" == *"$WS/runtime/start_host.py"* ||
+            "$command" == *"$WS/install/lekiwi_ros2_bridge/lib/lekiwi_ros2_bridge/bridge"* ]]; then
+            printf '%s\n' "$pid"
+        fi
+    done < <(ps -s "$HOST_PID" -o pid=,stat=,args= 2>/dev/null || true)
+}
+
 cleanup() {
     trap - INT TERM EXIT
     printf '\n\033[1m[收尾]\033[0m 停止跟随、画面窗口与实机链路……\n'
     timeout 8 ros2 service call /lekiwi/stop_follow std_srvs/srv/Trigger '{}' >/dev/null 2>&1 || true
     if [[ -n "$VIEWER_PID" ]]; then kill "$VIEWER_PID" >/dev/null 2>&1 || true; fi
     if [[ -n "${HOST_PID:-}" ]]; then
-        # 只给 launch 主进程发 SIGINT，让 launch 优雅地关闭 host/bridge。
-        # ROS2 launch 会用 SIGTERM 关子进程；start_host.py 已把 SIGTERM 转成
-        # KeyboardInterrupt，让 host 走 finally 释放力矩并断开相机。
-        # 直接杀整个进程组会强杀 host，相机来不及 disconnect，UVC 状态会卡住。
+        local remaining pid
         kill -INT "$HOST_PID" >/dev/null 2>&1 || true
         for _ in $(seq 1 60); do
             kill -0 "$HOST_PID" >/dev/null 2>&1 || break
             sleep 0.5
         done
-        if kill -0 "$HOST_PID" >/dev/null 2>&1; then
-            kill -TERM "$HOST_PID" >/dev/null 2>&1 || true
+        remaining="$(workbench_session_pids)"
+        if [[ -n "$remaining" ]]; then
+            # A graceful TERM goes to each remaining owner, even if launch already exited.
+            while read -r pid; do
+                kill -TERM "$pid" >/dev/null 2>&1 || true
+            done <<<"$remaining"
             for _ in $(seq 1 20); do
-                kill -0 "$HOST_PID" >/dev/null 2>&1 || break
+                remaining="$(workbench_session_pids)"
+                [[ -z "$remaining" ]] && break
                 sleep 0.5
             done
-            if kill -0 "$HOST_PID" >/dev/null 2>&1; then
-                echo "实机进程仍在退出（PID $HOST_PID），请检查 $HOST_LOG。" >&2
+            remaining="$(workbench_session_pids)"
+            if [[ -n "$remaining" ]]; then
+                echo "实机进程仍存活（PID ${remaining//$'\n'/ }），请检查 $HOST_LOG，等串口空闲再手动卸力。" >&2
                 return 1
             fi
         fi

@@ -9,8 +9,8 @@ import numpy as np
 import rclpy
 from geometry_msgs.msg import Twist, TwistStamped
 from rclpy.node import Node
-from rclpy.qos import qos_profile_sensor_data
-from sensor_msgs.msg import Image, JointState
+from rclpy.qos import QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
+from sensor_msgs.msg import CompressedImage, Image, JointState
 from std_msgs.msg import Float64, String
 from std_srvs.srv import SetBool, Trigger
 
@@ -85,6 +85,11 @@ class BridgeNode(Node):
         self.image_pubs = {
             name: self.create_publisher(Image, f"/camera/{name}/image_raw", qos_profile_sensor_data)
             for name in ("front", "wrist")
+        }
+        preview_qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT)
+        self.preview_pubs = {
+            name: self.create_publisher(CompressedImage, f"/camera/{name}/image_raw/compressed", preview_qos)
+            for name in self.image_pubs
         }
         self.create_subscription(
             Twist,
@@ -186,7 +191,7 @@ class BridgeNode(Node):
             return response
         return self._select("ros", response)
 
-    def _publish_observation(self, state, images):
+    def _publish_observation(self, state, images, jpegs):
         stamp = self.get_clock().now().to_msg()
         msg = JointState()
         msg.header.stamp = stamp
@@ -203,15 +208,28 @@ class BridgeNode(Node):
         velocity.twist.angular.z = math.radians(state["theta.vel"])
         self.velocity_pub.publish(velocity)
         for name, image in images.items():
+            frame_id = name + "_camera_optical_frame"
+            preview = self.preview_pubs[name]
+            if preview.get_subscription_count():
+                compressed = CompressedImage()
+                compressed.header.stamp = stamp
+                compressed.header.frame_id = frame_id
+                # The LeKiwi host passes an RGB array directly to OpenCV's JPEG encoder.
+                compressed.format = "rgb8; jpeg compressed rgb8"
+                compressed.data = jpegs[name]
+                preview.publish(compressed)
+            raw = self.image_pubs[name]
+            if not raw.get_subscription_count():
+                continue
             msg = Image()
             msg.header.stamp = stamp
-            msg.header.frame_id = name + "_camera_optical_frame"
+            msg.header.frame_id = frame_id
             msg.height, msg.width = image.shape[:2]
             # Upstream host JPEG-encodes RGB arrays with OpenCV; imdecode restores those RGB array values.
             # Match the official LeKiwiClient exactly; do not apply another channel swap.
             msg.encoding, msg.is_bigendian, msg.step = "rgb8", False, image.shape[1] * 3
             msg.data = image.tobytes()
-            self.image_pubs[name].publish(msg)
+            raw.publish(msg)
 
     def _tick(self):
         now = time.monotonic()
@@ -227,7 +245,8 @@ class BridgeNode(Node):
                 if set(names) != self.expected_cameras:
                     raise ValueError("Host camera list differs from expected_cameras")
                 images = {}
-                for name, jpeg in zip(names, frames[1:]):
+                jpegs = dict(zip(names, frames[1:]))
+                for name, jpeg in jpegs.items():
                     if not jpeg or len(jpeg) > 8_000_000:
                         raise ValueError("Invalid JPEG size")
                     image = cv2.imdecode(np.frombuffer(jpeg, dtype=np.uint8), cv2.IMREAD_COLOR)
@@ -235,7 +254,7 @@ class BridgeNode(Node):
                         raise ValueError("Invalid JPEG image")
                     images[name] = image
                 self.controller.observe(state, now)
-                self._publish_observation(state, images)
+                self._publish_observation(state, images, jpegs)
                 relay = "record" if self.controller.mode == "follow" else self.controller.mode
                 self.transport.relay_observation(relay, frames)
             except (ValueError, cv2.error) as exc:

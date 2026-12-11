@@ -16,7 +16,7 @@ from rclpy.node import Node
 from rclpy.parameter import Parameter
 from rclpy.qos import qos_profile_sensor_data
 from geometry_msgs.msg import Twist
-from sensor_msgs.msg import Image, JointState
+from sensor_msgs.msg import CompressedImage, Image, JointState
 from std_msgs.msg import Float64
 from std_srvs.srv import SetBool, Trigger
 import zmq
@@ -93,8 +93,11 @@ def test_ros_commands_images_timeout_and_estop(camera_roles):
     executor = SingleThreadedExecutor()
     executor.add_node(bridge)
     executor.add_node(probe)
-    images, joints, gripper = [], [], []
+    images, preview, joints, gripper = [], [], [], []
     probe.create_subscription(Image, f"/camera/{camera_roles[0]}/image_raw", images.append, qos_profile_sensor_data)
+    probe.create_subscription(
+        CompressedImage, f"/camera/{camera_roles[0]}/image_raw/compressed", preview.append, qos_profile_sensor_data
+    )
     probe.create_subscription(JointState, "/joint_states", joints.append, 10)
     probe.create_subscription(Float64, "/lekiwi/gripper/state", gripper.append, 10)
     twist_pub = probe.create_publisher(Twist, "/cmd_vel", 10)
@@ -115,10 +118,15 @@ def test_ros_commands_images_timeout_and_estop(camera_roles):
         return items
 
     try:
-        until(lambda: len(images) > 2 and joints and gripper)
+        until(lambda: len(images) > 2 and preview and joints and gripper)
         assert received.empty(), "Connecting must not send actuator commands"
         assert images[-1].encoding == "rgb8"
         assert images[-1].data[0] > 200 and images[-1].data[2] < 30
+        assert preview[-1].format == "rgb8; jpeg compressed rgb8"
+        assert preview[-1].header.frame_id == camera_roles[0] + "_camera_optical_frame"
+        assert bytes(preview[-1].data[:2]) == b"\xff\xd8"
+        decoded = cv2.imdecode(np.frombuffer(preview[-1].data, dtype=np.uint8), cv2.IMREAD_COLOR)
+        assert decoded[0, 0, 0] > 200 and decoded[0, 0, 2] < 30
         assert joints[-1].position[0] == pytest.approx(math.radians(10.0))
         assert len(joints[-1].name) == 5 and gripper[-1].data == 60.0
         twist = Twist()

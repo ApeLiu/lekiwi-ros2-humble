@@ -19,6 +19,7 @@ from lerobot.cameras import CameraConfig, Cv2Rotation
 from lerobot.cameras.opencv import OpenCVCameraConfig
 
 from ..config import RobotConfig
+from .gripper import GripperConfig
 
 
 def lekiwi_cameras_config() -> dict[str, CameraConfig]:
@@ -68,6 +69,9 @@ class LeKiwiConfig(RobotConfig):
     # failure, so the steady-state read cost is unchanged.
     num_read_retries: int = 2
 
+    # Optional on generic LeRobot entry points. The ROS runtime opts in via runtime.json.
+    gripper: GripperConfig | None = None
+
 
 @dataclass
 class LeKiwiHostConfig:
@@ -109,6 +113,7 @@ class LeKiwiClientConfig(RobotConfig):
             "quit": "q",
         }
     )
+    keyboard_invert_strafe: bool = False
 
     cameras: dict[str, CameraConfig] = field(default_factory=lekiwi_cameras_config)
 

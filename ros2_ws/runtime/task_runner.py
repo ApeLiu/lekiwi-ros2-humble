@@ -34,6 +34,7 @@ def follow(cfg, command_port, observation_port):
             port_zmq_cmd=command_port,
             port_zmq_observations=observation_port,
             cameras={},
+            keyboard_invert_strafe=cfg.get("keyboard_invert_strafe", False),
         )
     )
     stopped_base = dict.fromkeys(("x.vel", "y.vel", "theta.vel"), 0.0)
@@ -135,6 +136,7 @@ def record(cfg, command_port, observation_port):
             port_zmq_cmd=command_port,
             port_zmq_observations=observation_port,
             cameras=camera_configs(cfg),
+            keyboard_invert_strafe=cfg.get("keyboard_invert_strafe", False),
         )
     )
     keyboard = KeyboardTeleop(KeyboardTeleopConfig())

@@ -17,7 +17,18 @@
   "follow_catchup_speed": 60.0,
   "follow_arm_speed": 0.0,
   "follow_keyboard_base": true,
+  "keyboard_invert_strafe": true,
   "follow_joint_offsets_degrees": {},
+  "gripper": {
+    "torque_limit_percent": 20.0,
+    "hold_torque_limit_percent": 10.0,
+    "contact_current_ma": 300.0,
+    "contact_load_percent": 15.0,
+    "contact_time_s": 0.2,
+    "closing_error": 2.0,
+    "stationary_tolerance": 0.5,
+    "hold_offset": 1.2
+  },
   "fps": 30,
   "episodes": 2,
   "episode_time_s": 30.0,
