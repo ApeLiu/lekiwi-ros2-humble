@@ -26,8 +26,11 @@ class SimulatedBus:
         self.current = self.load = 0
         self.lost_current = self.ignore_torque_write = False
         self.events = []
+        self.goal_speeds = {}
+        self.goal_velocities = {}
+        self.goal_positions = {}
 
-    def disable_torque(self):
+    def disable_torque(self, motors=None, **kwargs):
         self.events.append(("disable_torque",))
 
     def enable_torque(self):
@@ -40,6 +43,12 @@ class SimulatedBus:
         pass
 
     def read(self, register, motor, **kwargs):
+        if register == "Goal_Position":
+            return self.goal_positions[motor]
+        if register == "Goal_Speed":
+            return self.goal_speeds[motor]
+        if register == "Goal_Velocity":
+            return self.goal_velocities[motor]
         if register in ("Present_Current", "Present_Load", "Torque_Limit"):
             assert motor == GRIPPER
         if register == "Present_Current" and self.lost_current:
@@ -51,6 +60,12 @@ class SimulatedBus:
 
     def write(self, register, motor, value, **kwargs):
         self.events.append((register, motor, value))
+        if register == "Goal_Position":
+            self.goal_positions[motor] = value
+        if register == "Goal_Speed":
+            self.goal_speeds[motor] = value
+        if register == "Goal_Velocity":
+            self.goal_velocities[motor] = value
         if register == "Torque_Limit" and not self.ignore_torque_write:
             self.torque_limit = value
 
@@ -204,16 +219,27 @@ class GripperTests(unittest.TestCase):
         self.assertFalse(any(e[0] == "Torque_Limit" for e in self.bus.events))
         self.assertEqual(self.command(0)[GRIPPER_KEY], 0)
 
+    def test_reconfigure_invalidates_speed_cache_after_motor_restart(self):
+        self.configure()
+        self.command(0)
+        # A restarted servo no longer retains the previously verified cap.
+        self.bus.goal_speeds = dict.fromkeys(self.bus.goal_speeds, 1)
+        self.configure()
+        self.command(0)
+        self.assertEqual(self.bus.goal_speeds, self.robot.full_goal_speed)
+
     def test_disconnect_releases_torque_and_cameras_even_if_base_stop_fails(self):
         events = []
         self.robot.cameras = {
             "front": SimpleNamespace(is_connected=True, disconnect=lambda: events.append("camera"))
         }
         self.bus.disconnect = lambda disable_torque: events.append(("bus", disable_torque))
+        self.bus.disable_torque = lambda motors, **kw: events.append(("base_torque_off", motors))
+        self.robot.config.disable_torque_on_disconnect = False
         with patch.object(self.robot, "stop_base", side_effect=ConnectionError("base unavailable")):
             with self.assertRaisesRegex(ConnectionError, "base unavailable"):
                 self.robot.disconnect()
-        self.assertEqual(events, [("bus", True), "camera"])
+        self.assertEqual(events, [("base_torque_off", self.robot.base_motors), ("bus", False), "camera"])
 
 
 if __name__ == "__main__":

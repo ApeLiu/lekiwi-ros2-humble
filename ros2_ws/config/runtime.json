@@ -14,7 +14,6 @@
   "wrist_rotation": 90,
   "host_duration_s": 3600,
   "max_relative_target_degrees": 180.0,
-  "follow_catchup_speed": 60.0,
   "follow_arm_speed": 0.0,
   "follow_keyboard_base": true,
   "keyboard_invert_strafe": true,
@@ -30,6 +29,9 @@
     "hold_offset": 1.2
   },
   "fps": 30,
+  "control_hz": 60.0,
+  "follow_hz": 60.0,
+  "observation_hz": 30.0,
   "episodes": 2,
   "episode_time_s": 30.0,
   "reset_time_s": 10.0,
@@ -38,5 +40,6 @@
   "dataset_root": "/home/liushixun/Projects/lekiwi-ros2-humble/data/lekiwi_demo",
   "policy_path": "",
   "policy_device": "cuda",
-  "policy_duration_s": 60
+  "policy_duration_s": 60,
+  "observation_timeout_s": 0.5
 }

@@ -29,6 +29,7 @@ from rclpy.parameter import Parameter
 import zmq
 
 from lekiwi_ros2_bridge.bridge_node import BridgeNode
+from lekiwi_ros2_bridge.freshness import stamp, unpack_command
 from lekiwi_ros2_bridge.core import POSITION_KEYS, VELOCITY_KEYS
 
 SCRIPT = Path(__file__).resolve().parents[3] / "scripts" / "keyboard_teleop.py"
@@ -420,7 +421,7 @@ def test_window_keys_reach_the_real_bridge_and_release_stops_everything():
         try:
             while not stop.is_set():
                 while command.poll(0):
-                    action = command.recv_json()
+                    action, _ = unpack_command(command.recv_json(), .5)
                     received.put(action)
                     speed = action.get("arm_goal_speed", 0.0)
                     goals.update({k: v for k, v in action.items() if k in POSITION_KEYS})
@@ -432,7 +433,7 @@ def test_window_keys_reach_the_real_bridge_and_release_stops_everything():
                 state[POSITION_KEYS[-1]] = goals[POSITION_KEYS[-1]]
                 previous = now
                 try:
-                    header = json.dumps(state | {"_cams": ["front", "wrist"]}).encode()
+                    header = json.dumps(state | {"_cams": ["front", "wrist"], "_lekiwi": stamp()}).encode()
                     obs.send_multipart([header, jpeg, jpeg], zmq.NOBLOCK)
                 except zmq.Again:
                     pass

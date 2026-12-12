@@ -35,13 +35,16 @@ def test_record_saves_pending_frames_and_finalizes_on_stop(tmp_path, monkeypatch
 
     class Device:
         def __init__(self, *a, **kw):
+            self.config = a[0] if a else types.SimpleNamespace()
             if a and hasattr(a[0], "remote_ip"):
                 captured["client"] = a[0]
             self.is_connected = False
             self.is_calibrated = True
             self.calibration = {"calibrated": True}
-            self.action_features = {}
-            self.observation_features = {}
+            arm_keys = ["arm_" + joint + ".pos" for joint in
+                        ("shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll", "gripper")]
+            self.action_features = dict.fromkeys(arm_keys + ["x.vel", "y.vel", "theta.vel"], float)
+            self.observation_features = self.action_features | {"front": (4, 4, 3), "wrist": (4, 4, 3)}
             self.name = "lekiwi_client"
 
         def connect(self, **kw):
@@ -55,6 +58,9 @@ def test_record_saves_pending_frames_and_finalizes_on_stop(tmp_path, monkeypatch
 
         @classmethod
         def create(cls, **kwargs):
+            assert kwargs["features"]["action"]["shape"] == (6,)
+            assert kwargs["features"]["observation.state"]["shape"] == (6,)
+            assert not any(name.endswith(".vel") for name in kwargs["features"]["action"]["names"])
             return cls()
 
         def has_pending_frames(self):
@@ -76,17 +82,25 @@ def test_record_saves_pending_frames_and_finalizes_on_stop(tmp_path, monkeypatch
             )
 
     config = lambda *a, **kw: types.SimpleNamespace(**kw)
+    arm_dataset_features = runpy.run_path(str(
+        Path(__file__).parents[3] / "runtime/lekiwi_recording.py"
+    ))["arm_dataset_features"]
     stubs = {
         "start_host": dict(camera_configs=lambda cfg: {"front": tuple(cfg["front_camera_size"])}),
         "lerobot.configs.video": dict(RGBEncoderConfig=config),
         "lerobot.datasets": dict(LeRobotDataset=Dataset),
         "lerobot.processor": dict(make_default_processors=lambda: (None, None, None)),
         "lerobot.robots.lekiwi": dict(LeKiwiClient=Device, LeKiwiClientConfig=config),
-        "lerobot.scripts.lerobot_record": dict(record_loop=record_loop),
+        "lekiwi_recording": dict(arm_dataset_features=arm_dataset_features, record_loop=record_loop, validate_record_rates=runpy.run_path(
+            str(Path(__file__).parents[3] / "runtime/lekiwi_recording.py")
+        )["validate_record_rates"]),
         "lerobot.teleoperators.keyboard": dict(KeyboardTeleop=Device, KeyboardTeleopConfig=config),
         "lerobot.teleoperators.so_leader": dict(SO101Leader=Device, SO101LeaderConfig=config),
         "lerobot.utils.constants": dict(ACTION="action", OBS_STR="observation"),
         "lerobot.utils.feature_utils": dict(hw_to_dataset_features=lambda *args: {}),
+        "lerobot.utils.keyboard_input": dict(init_keyboard_listener=lambda: (
+            None, dict(stop_recording=False, exit_early=False, rerecord_episode=False)
+        )),
     }
     install_stubs(monkeypatch, stubs)
     cfg = dict(
@@ -107,178 +121,3 @@ def test_record_saves_pending_frames_and_finalizes_on_stop(tmp_path, monkeypatch
     assert lifecycle == ["save", "finalize"]
     assert captured["client"].cameras == {"front": (320, 240)}
     assert captured["client"].keyboard_invert_strafe
-
-
-@pytest.mark.parametrize("initial_angle", [0.0, None, float("nan")])
-def test_follow_catches_up_and_runs_until_interrupted(monkeypatch, capsys, initial_angle):
-    module = runpy.run_path(str(WORKER))
-    base = dict.fromkeys(("x.vel", "y.vel", "theta.vel"), 0.0)
-    commands, closed, observation_reads = [], [], []
-
-    class Robot:
-        action_features = base | {"arm_elbow_flex.pos": float}
-
-        def __init__(self, config):
-            assert not config.cameras
-
-        def connect(self):
-            pass
-
-        def get_observation(self):
-            observation_reads.append(1)
-            return {} if initial_angle is None else {"arm_elbow_flex.pos": initial_angle}
-
-        def send_action(self, goal):
-            commands.append(goal)
-
-        def disconnect(self):
-            closed.append("robot")
-
-    class Leader:
-        calibration = {"configured": True}
-        is_calibrated = True
-        is_connected = False
-
-        def __init__(self, config):
-            # 主臂先停在 90°，补偿 +10° 后目标为 100°；追赶 50 个周期，再跳到 7°。
-            self.samples = iter([90.0] * 51 + [7.0] * 400)
-
-        def connect(self, *, calibrate):
-            assert not calibrate
-            self.is_connected = True
-
-        def get_action(self):
-            try:
-                return {"elbow_flex.pos": next(self.samples)}
-            except StopIteration:
-                raise KeyboardInterrupt from None
-
-        def disconnect(self):
-            closed.append("leader")
-
-    class Timer:
-        def __init__(self, fps, *, records_data):
-            assert fps == 30 and not records_data
-
-        def tick(self):
-            pass
-
-        def wait(self):
-            pass
-
-    install_stubs(monkeypatch, {
-        "lerobot.robots.lekiwi": dict(LeKiwiClient=Robot, LeKiwiClientConfig=types.SimpleNamespace),
-        "lerobot.teleoperators.so_leader": dict(SO101Leader=Leader, SO101LeaderConfig=types.SimpleNamespace),
-        "lerobot.utils.cycle_timer": dict(CycleTimer=Timer),
-    })
-    config = dict(
-        robot_id="robot", leader_port="leader", leader_id="leader", fps=30,
-        follow_joint_offsets_degrees={"arm_elbow_flex.pos": 10.0},
-    )
-    if initial_angle is None or not math.isfinite(initial_angle):
-        with pytest.raises((RuntimeError, KeyboardInterrupt)) as error:
-            module["follow"](config, 5565, 5566)
-        assert isinstance(error.value, RuntimeError)
-        assert "initial follower joint feedback" in str(error.value)
-        assert not commands
-        assert closed == ["robot", "leader"]
-        return
-    with pytest.raises(KeyboardInterrupt):
-        module["follow"](config, 5565, 5566)
-    # 每周期 2°：2, 4, …, 100；追上后直发补偿目标 100，再以主臂 7° + 补偿 10° 跟随。
-    catchup = [base | {"arm_elbow_flex.pos": float(2 * i)} for i in range(1, 51)]
-    assert commands == catchup + [base | {"arm_elbow_flex.pos": 100.0}] + [base | {"arm_elbow_flex.pos": 17.0}] * 400
-    assert closed == ["robot", "leader"]
-    # 跟随阶段不再周期性等待观测包（延迟来源）：只在软启动时读一次。
-    assert len(observation_reads) == 1
-    log = capsys.readouterr().out
-    assert log.index("Follow catch-up from") < log.index("Follow ready")
-
-
-def test_follow_combines_keyboard_base_and_q_stops_immediately(monkeypatch):
-    module = runpy.run_path(str(WORKER))
-    base = dict.fromkeys(("x.vel", "y.vel", "theta.vel"), 0.0)
-    commands, closed = [], []
-
-    class Robot:
-        action_features = base | {"arm_elbow_flex.pos": float}
-        teleop_keys = {"quit": "q"}
-
-        def __init__(self, config):
-            assert config.keyboard_invert_strafe
-
-        def connect(self):
-            pass
-
-        def get_observation(self):
-            return {"arm_elbow_flex.pos": 0.0}
-
-        def _from_keyboard_to_base_action(self, pressed):
-            return base | {"x.vel": 0.1 if "w" in pressed else 0.0}
-
-        def send_action(self, goal):
-            commands.append(goal)
-
-        def disconnect(self):
-            closed.append("robot")
-
-    class Leader:
-        calibration = {"configured": True}
-        is_calibrated = True
-        is_connected = False
-
-        def __init__(self, config):
-            pass
-
-        def connect(self, *, calibrate):
-            self.is_connected = True
-
-        def get_action(self):
-            return {"elbow_flex.pos": 5.0}
-
-        def disconnect(self):
-            closed.append("leader")
-
-    class Keyboard:
-        def __init__(self, config):
-            self.is_connected = False
-            self.samples = iter(({"w": None}, {"w": None}, {"q": None}))
-
-        def connect(self):
-            self.is_connected = True
-
-        def get_action(self):
-            return next(self.samples)
-
-        def disconnect(self):
-            closed.append("keyboard")
-
-    class Timer:
-        def __init__(self, fps, *, records_data):
-            pass
-
-        def tick(self):
-            pass
-
-        def wait(self):
-            pass
-
-    install_stubs(monkeypatch, {
-        "lerobot.robots.lekiwi": dict(LeKiwiClient=Robot, LeKiwiClientConfig=types.SimpleNamespace),
-        "lerobot.teleoperators.keyboard": dict(KeyboardTeleop=Keyboard, KeyboardTeleopConfig=types.SimpleNamespace),
-        "lerobot.teleoperators.so_leader": dict(SO101Leader=Leader, SO101LeaderConfig=types.SimpleNamespace),
-        "lerobot.utils.cycle_timer": dict(CycleTimer=Timer),
-    })
-    with pytest.raises(KeyboardInterrupt):
-        module["follow"](dict(
-            robot_id="robot", leader_port="leader", leader_id="leader", fps=30,
-            follow_keyboard_base=True,
-            keyboard_invert_strafe=True,
-        ), 5565, 5566)
-    forward = base | {"x.vel": 0.1}
-    assert commands == [
-        forward | {"arm_elbow_flex.pos": 2.0},
-        forward | {"arm_elbow_flex.pos": 4.0},
-        base | {"arm_elbow_flex.pos": 4.0},
-    ]
-    assert closed == ["keyboard", "robot", "leader"]

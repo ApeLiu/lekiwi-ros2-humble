@@ -21,9 +21,9 @@ def ready():
 
 def test_no_action_before_observation_or_user_command():
     c = Controller()
-    assert c.action(10.0) is None
+    assert c.action(10.0) == {"x.vel": 0.0, "y.vel": 0.0, "theta.vel": 0.0}
     c.observe(observation(), 10.0)
-    assert c.action(10.0) is None
+    assert c.action(10.0) == {"x.vel": 0.0, "y.vel": 0.0, "theta.vel": 0.0}
 
 
 def test_twist_units_limits_and_fresh_observation_required():
@@ -34,7 +34,7 @@ def test_twist_units_limits_and_fresh_observation_required():
     assert action["x.vel"] == 0.1
     assert set(action) == set(VELOCITY_KEYS)
     assert c.action(10.4)["x.vel"] == 0.0
-    assert c.action(10.6) is None
+    assert c.action(10.6) == {"x.vel": 0.0, "y.vel": 0.0, "theta.vel": 0.0}
     with pytest.raises(ValueError):
         c.twist(float("nan"), 0.0, 0.0, 11.0)
 
@@ -45,6 +45,54 @@ def test_keyboard_stop_and_estop_do_not_start_arm_control():
     assert set(c.action(10.1)) == set(VELOCITY_KEYS)
     c.estop(True, 10.2)
     assert set(c.action(10.2)) == set(VELOCITY_KEYS)
+
+
+def test_estop_without_fresh_observation_always_sends_only_base_stop():
+    c = Controller()
+    c.estop(True, 10.0)
+    assert c.stopped
+    assert c.action(10.0) == dict.fromkeys(VELOCITY_KEYS, 0.0)
+    c.estop(False, 10.1)
+    assert c.action(10.1) == {"x.vel": 0.0, "y.vel": 0.0, "theta.vel": 0.0}
+
+
+def test_estop_stale_state_never_replays_old_arm_goals_and_rebuilds_hold_on_reconnect():
+    c = ready()
+    c.arm([JOINTS[0]], [1.5], 10.0)
+    c.estop(True, 11.0)
+    assert c.action(11.0) == dict.fromkeys(VELOCITY_KEYS, 0.0)
+    fresh = observation() | {POSITION_KEYS[0]: 42.0}
+    c.observe(fresh, 11.1)
+    assert c.stopped
+    assert c.action(11.1) == {POSITION_KEYS[0]: 42.0} | dict.fromkeys(VELOCITY_KEYS, 0.0)
+    assert c.action(12.0) == dict.fromkeys(VELOCITY_KEYS, 0.0)
+    c.observe(fresh | {POSITION_KEYS[0]: 43.0}, 12.1)
+    assert c.action(12.1)[POSITION_KEYS[0]] == 43.0
+    with pytest.raises(ValueError, match="latched"):
+        c.arm([JOINTS[0]], [0.0], 12.1)
+    c.estop(False, 12.2)
+    assert c.action(12.2) == {"x.vel": 0.0, "y.vel": 0.0, "theta.vel": 0.0}
+
+
+def test_ordinary_reconnect_does_not_restore_arm_or_base_commands():
+    c = ready()
+    c.arm([JOINTS[0]], [1.5], 10.0)
+    c.twist(0.1, 0.0, 0.0, 10.0)
+    c.observe(observation(), 11.0)
+    assert not c.armed and not c.goals
+    assert c.action(11.0) == {"x.vel": 0.0, "y.vel": 0.0, "theta.vel": 0.0}
+
+
+def test_estop_holds_fixed_fresh_pose_until_a_real_reconnect():
+    c = ready()
+    c.arm([JOINTS[1]], [1.5], 10.0)
+    c.estop(True, 10.1)
+    assert c.action(10.1)[POSITION_KEYS[1]] == 20.0
+    c.observe(observation() | {POSITION_KEYS[1]: 21.0}, 10.2)
+    assert c.action(10.2)[POSITION_KEYS[1]] == 20.0
+    assert c.action(10.8) == dict.fromkeys(VELOCITY_KEYS, 0.0)
+    c.observe(observation() | {POSITION_KEYS[1]: 22.0}, 10.9)
+    assert c.action(10.9)[POSITION_KEYS[1]] == 22.0
 
 
 def test_joint_names_radians_and_independent_gripper():
@@ -86,7 +134,7 @@ def test_arm_goal_speed_is_forwarded_for_ros_and_reset_elsewhere():
     c.arm([JOINTS[0]], [0.0], 10.3, speed=30.0)
     assert c.action(10.3)["arm_goal_speed"] == 30.0
     c.observe(observation(), 10.8)  # the observation had timed out: everything restarts
-    assert c.action(10.8) is None
+    assert c.action(10.8) == {"x.vel": 0.0, "y.vel": 0.0, "theta.vel": 0.0}
     c.arm([JOINTS[0]], [0.0], 10.8)
     assert "arm_goal_speed" not in c.action(10.8)
 
@@ -106,7 +154,7 @@ def test_source_switch_flushes_stale_commands_and_estop_latches():
     assert not c.external("record", observation() | {"x.vel": 0.2}, 10.3)
     c.estop(False, 10.3)
     assert c.mode == "ros"
-    assert c.action(10.3) is None
+    assert c.action(10.3) == {"x.vel": 0.0, "y.vel": 0.0, "theta.vel": 0.0}
 
 
 def test_external_command_is_atomic_and_all_fields_finite():
@@ -122,7 +170,7 @@ def test_external_command_is_atomic_and_all_fields_finite():
 def test_follow_relays_bounded_keyboard_velocity_and_expires_when_commands_stop():
     c = ready()
     c.select("follow", 10.0)
-    assert not c.follow_expired(10.35), "Pose alignment can take more than the command timeout"
+    assert not c.follow_expired(10.35), "Device connection can take more than the command timeout"
     with pytest.raises(ValueError):
         c.twist(0.1, 0.0, 0.0, 10.35)
     # Safety limits still apply to keyboard base velocities.
@@ -139,7 +187,7 @@ def test_follow_relays_bounded_keyboard_velocity_and_expires_when_commands_stop(
     c.observe(observation(), 10.4)
     assert c.follow_expired(10.66)
     c.select("follow", 10.66)
-    assert c.follow_expired(10.95), "Observation timeout also applies while aligning"
+    assert c.follow_expired(10.95), "Observation timeout also applies while connecting"
 
 
 def test_follow_arm_speed_is_configurable_and_defaults_to_no_cap():
@@ -177,3 +225,32 @@ def test_observation_parser_rejects_bad_frames_and_nonfinite_state():
     ]:
         with pytest.raises(ValueError):
             parse_header(frames)
+
+
+@pytest.mark.parametrize("source", ["follow", "record", "policy"])
+def test_external_homing_accepts_exact_six_positions_and_stops_base(source):
+    c = ready()
+    c.select(source, 10.0)
+    assert c.external(source, observation() | {"x.vel": 0.2}, 10.0)
+    home = dict(zip(POSITION_KEYS, [1.0, 2.0, 3.0, 4.0, 5.0, 50.0]))
+    assert c.external(source, home, 10.1)
+    assert c.action(10.1) == home | {"x.vel": 0.0, "y.vel": 0.0, "theta.vel": 0.0}
+
+
+@pytest.mark.parametrize("bad", [
+    {k: 0.0 for k in POSITION_KEYS[:-1]},
+    dict.fromkeys(POSITION_KEYS, 0.0) | {"x.vel": 0.2},
+    observation() | {"unexpected": 1.0},
+    dict.fromkeys(POSITION_KEYS, 0.0) | {"arm_gripper.pos": True},
+    dict.fromkeys(POSITION_KEYS, 0.0) | {"arm_gripper.pos": float("nan")},
+    dict.fromkeys(POSITION_KEYS, 0.0) | {"arm_gripper.pos": 101.0},
+    None,
+    [],
+])
+def test_external_homing_rejects_malformed_or_partial_actions_atomically(bad):
+    c = ready()
+    c.select("policy", 10.0)
+    assert c.external("policy", observation() | {"x.vel": 0.2}, 10.0)
+    before = c.action(10.0).copy()
+    assert not c.external("policy", bad, 10.1)
+    assert c.action(10.1) == before

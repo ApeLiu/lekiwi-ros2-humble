@@ -52,7 +52,8 @@ class GripperProtection:
         self.contact_position = None
         self.stationary = None
         self.next_sample = self.next_log = self.next_warning = 0.0
-        self.position = self.target = float(self.bus.read("Present_Position", GRIPPER_MOTOR))
+        self.position = float(self.bus.read("Present_Position", GRIPPER_MOTOR))
+        self.target: float | None = self.position
         if not 0 <= self.position <= 100:
             raise ValueError("Invalid initial gripper opening")
         self.position_at = monotonic()
@@ -87,6 +88,12 @@ class GripperProtection:
     def _hold_goal(self, contact_position):
         return max(0.0, contact_position - self.config.hold_offset)
 
+    def cancel_target(self) -> None:
+        # The driver captures and verifies the replacement position in raw
+        # units. Observation must leave that goal alone until a new command.
+        self.target = None
+        self.contact_position = self.stationary = None
+
     def goal(self, requested: float) -> float | None:
         """Limit closing while holding or while feedback is unavailable. Opening stays available."""
         if not math.isfinite(requested):
@@ -119,6 +126,8 @@ class GripperProtection:
             if now - self.feedback_at > FEEDBACK_TIMEOUT:
                 self.stationary = None
             self.feedback_at = now
+            if self.target is None:
+                return
             at_contact = self._check_contact(now, current_ma, load_percent)
             limit = self.hold_limit if self.contact_position is not None else self.travel_limit
             if self.applied_limit != limit:
@@ -139,7 +148,9 @@ class GripperProtection:
             if warn:
                 logger.warning("Gripper ID 6 feedback/limit error, new closing requests inhibited: %s", error)
                 self.next_warning = now + 1.0
-            if self.target < position and (self.contact_position is None or self.applied_limit != self.hold_limit):
+            if self.target is not None and self.target < position and (
+                self.contact_position is None or self.applied_limit != self.hold_limit
+            ):
                 try:
                     self._write_goal(position)
                 except BUS_ERRORS:
@@ -155,7 +166,7 @@ class GripperProtection:
 
     def _check_contact(self, now: float, current_ma: float, load_percent: float) -> bool:
         cfg = self.config
-        if self.contact_position is not None:
+        if self.target is None or self.contact_position is not None:
             return False
         if self.position - self.target < cfg.closing_error or (
             current_ma < cfg.contact_current_ma and load_percent < cfg.contact_load_percent

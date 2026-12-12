@@ -22,6 +22,7 @@ from std_srvs.srv import SetBool, Trigger
 import zmq
 
 from lekiwi_ros2_bridge.bridge_node import BridgeNode
+from lekiwi_ros2_bridge.freshness import stamp, command_packet, unpack_command
 from lekiwi_ros2_bridge.core import POSITION_KEYS
 
 
@@ -53,12 +54,12 @@ def test_ros_commands_images_timeout_and_estop(camera_roles):
         try:
             while not stop.is_set():
                 while command.poll(0):
-                    action = command.recv_json()
+                    action, _ = unpack_command(command.recv_json(), .5)
                     received.put(action)
                     state.update(action)
                 try:
                     obs.send_multipart(
-                        [json.dumps(state | {"_cams": camera_roles}).encode(), *([jpeg] * len(camera_roles))],
+                        [json.dumps(state | {"_cams": camera_roles, "_lekiwi": stamp()}).encode(), *([jpeg] * len(camera_roles))],
                         zmq.NOBLOCK,
                     )
                 except zmq.Again:
@@ -183,7 +184,7 @@ def test_ros_commands_images_timeout_and_estop(camera_roles):
                     state = json.loads(observation.recv_multipart()[0])
                     state[POSITION_KEYS[2]] = 25.0
                     state["x.vel"] = 0.1
-                    command.send_json(state)
+                    command.send_json(command_packet({key: value for key, value in state.items() if key != "_cams" and key != "_lekiwi"}))
                     until(lambda: joints[-1].position[2] == pytest.approx(math.radians(25.0)))
                     # Follow commands relay the keyboard base velocity (bounded + watchdog protected).
                     assert bridge.controller.action(time.monotonic())["x.vel"] == 0.1
