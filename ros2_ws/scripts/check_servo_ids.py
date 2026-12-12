@@ -54,7 +54,9 @@ def scan(port: str) -> dict[int, int]:
                 found[i] = model
         return found
     finally:
-        bus.disconnect()
+        # This is a read-only scan, including cleanup. Unknown/missing IDs are
+        # expected and must not trigger torque writes or discard the results.
+        bus.disconnect(disable_torque=False)
 
 
 def describe(found: dict[int, int], other: dict[int, int]) -> str:

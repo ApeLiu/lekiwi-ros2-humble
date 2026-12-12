@@ -15,8 +15,18 @@ from std_msgs.msg import Float64, String
 from std_srvs.srv import SetBool, Trigger
 
 from .core import Controller, JOINTS, POSITION_KEYS, FOLLOW_ARM_SPEED, parse_header
+from .freshness import source_time
 from .transport import Transport
 from .tasks import TaskManager
+
+
+def camera_roles(expected, encoded):
+    """JSON avoids ROS inferring [] as an array of the wrong element type."""
+    roles = json.loads(encoded) if encoded else expected
+    if (not isinstance(roles, list) or any(name not in ("front", "wrist") for name in roles)
+            or len(roles) != len(set(roles))):
+        raise ValueError("expected cameras must be a list of unique front/wrist roles")
+    return set(roles)
 
 
 class BridgeNode(Node):
@@ -30,7 +40,7 @@ class BridgeNode(Node):
             record_observation_port=5566,
             policy_command_port=5575,
             policy_observation_port=5576,
-            frequency=30.0,
+            frequency=60.0,
             # deg/s cap on the arm servos during follow; 0 lifts it (see core.py).
             follow_arm_speed=FOLLOW_ARM_SPEED,
             command_timeout=0.3,
@@ -38,6 +48,7 @@ class BridgeNode(Node):
             max_linear=0.3,
             max_angular_deg=90.0,
             expected_cameras=["front", "wrist"],
+            expected_cameras_json="",
             # Empty task paths resolve from the runtime config (see TaskManager.start).
             task_config="config/runtime.json",
             allow_tasks=False,
@@ -68,7 +79,7 @@ class BridgeNode(Node):
                 )
             }
         )
-        self.expected_cameras = set(values["expected_cameras"])
+        self.expected_cameras = camera_roles(values["expected_cameras"], values["expected_cameras_json"])
         self.tasks = TaskManager(
             values["task_python"],
             values["task_runner"],
@@ -207,7 +218,7 @@ class BridgeNode(Node):
         velocity.twist.linear.x, velocity.twist.linear.y = state["x.vel"], state["y.vel"]
         velocity.twist.angular.z = math.radians(state["theta.vel"])
         self.velocity_pub.publish(velocity)
-        for name, image in images.items():
+        for name, jpeg in jpegs.items():
             frame_id = name + "_camera_optical_frame"
             preview = self.preview_pubs[name]
             if preview.get_subscription_count():
@@ -216,10 +227,11 @@ class BridgeNode(Node):
                 compressed.header.frame_id = frame_id
                 # The LeKiwi host passes an RGB array directly to OpenCV's JPEG encoder.
                 compressed.format = "rgb8; jpeg compressed rgb8"
-                compressed.data = jpegs[name]
+                compressed.data = jpeg
                 preview.publish(compressed)
             raw = self.image_pubs[name]
-            if not raw.get_subscription_count():
+            image = images.get(name)
+            if image is None or not raw.get_subscription_count():
                 continue
             msg = Image()
             msg.header.stamp = stamp
@@ -233,7 +245,14 @@ class BridgeNode(Node):
 
     def _tick(self):
         now = time.monotonic()
-        if self.controller.follow_expired(now):
+        observation_to_publish = None
+        # Retire task ownership before accepting a reconnect packet or queued worker commands.
+        # A recovered stream may supply state again, but task motion requires an explicit restart.
+        if (self.controller.mode in ("follow", "record", "policy")
+                and now - self.controller.observed_at > self.controller.observation_timeout):
+            self.get_logger().warning("Host observation stream timed out; stopped task and returned control to ROS")
+            self._select("ros", Trigger.Response())
+        elif self.controller.follow_expired(now):
             self.get_logger().warning("Follow input timed out; stopped following and returned control to ROS")
             self._select("ros", Trigger.Response())
         frames = self.transport.receive_observation()
@@ -241,36 +260,59 @@ class BridgeNode(Node):
             try:
                 if len(frames[0]) > 16384:
                     raise ValueError("Observation header too large")
+                sampled_at = source_time(json.loads(frames[0]), self.controller.observation_timeout)
                 state, names = parse_header(frames)
                 if set(names) != self.expected_cameras:
                     raise ValueError("Host camera list differs from expected_cameras")
-                images = {}
                 jpegs = dict(zip(names, frames[1:]))
                 for name, jpeg in jpegs.items():
                     if not jpeg or len(jpeg) > 8_000_000:
                         raise ValueError("Invalid JPEG size")
-                    image = cv2.imdecode(np.frombuffer(jpeg, dtype=np.uint8), cv2.IMREAD_COLOR)
-                    if image is None or max(image.shape[:2]) > 4096:
-                        raise ValueError("Invalid JPEG image")
-                    images[name] = image
-                self.controller.observe(state, now)
-                self._publish_observation(state, images, jpegs)
+                self.controller.observe(state, sampled_at)
+                observation_to_publish = state, jpegs
                 relay = "record" if self.controller.mode == "follow" else self.controller.mode
                 self.transport.relay_observation(relay, frames)
             except (ValueError, cv2.error) as exc:
                 self.get_logger().warning("Rejected observation: " + str(exc), throttle_duration_sec=2.0)
-        for source, command in self.transport.external_commands():
+        for source, command, sampled_at, expires_at in self.transport.external_commands():
+            now = time.monotonic()
             if source == "record" and self.controller.mode == "follow":
                 source = "follow"
-            self.controller.external(source, command, now)
+            self.controller.external(source, command, now, sampled_at=sampled_at, expires_at=expires_at)
         if self.tasks is not None:
             retired_mode = self.tasks.mode
             if self.tasks.finished() and self.controller.mode == retired_mode and not self.controller.stopped:
                 self.transport.flush_commands()
                 self.controller.select("ros", now)
+        now = time.monotonic()
         action = self.controller.action(now)
         if action is not None:
-            self.transport.send_action(action)
+            moving_base = any(action.get(key, 0.0) != 0.0 for key in ("x.vel", "y.vel", "theta.vel"))
+            # Stationary-base arm targets still belong to the producer's lease.
+            # A measured parking hold (commanded_at=-inf) may receive a new stamp.
+            forwarding_target = self.controller.mode != "ros" and math.isfinite(self.controller.commanded_at)
+            preserve_lease = moving_base or forwarding_target
+            self.transport.send_action(
+                action, sampled_at=self.controller.commanded_at if preserve_lease else None,
+                max_age=self.controller.command_timeout,
+                expires_at=self.controller.command_expires_at if preserve_lease else None,
+            )
+        # Commands use the newest valid state before any image work. Compressed
+        # previews forward the original JPEG; decode only for actual raw subscribers.
+        if observation_to_publish is not None:
+            state, jpegs = observation_to_publish
+            images = {}
+            for name, jpeg in jpegs.items():
+                if not self.image_pubs[name].get_subscription_count():
+                    continue
+                try:
+                    image = cv2.imdecode(np.frombuffer(jpeg, dtype=np.uint8), cv2.IMREAD_COLOR)
+                    if image is None or max(image.shape[:2]) > 4096:
+                        raise ValueError("Invalid JPEG image")
+                    images[name] = image
+                except (ValueError, cv2.error) as exc:
+                    self.get_logger().warning("Rejected raw image: " + str(exc), throttle_duration_sec=2.0)
+            self._publish_observation(state, images, jpegs)
 
     def _status(self):
         msg = String()

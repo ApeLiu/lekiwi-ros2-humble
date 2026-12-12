@@ -86,7 +86,10 @@ class LeKiwiHostConfig:
     watchdog_timeout_ms: int = 500
 
     # If robot jitters decrease the frequency and monitor cpu load with `top` in cmd
-    max_loop_freq_hz: int = 30
+    max_loop_freq_hz: float = 30.0
+
+    # JPEG observations can run slower than serial commands and gripper feedback.
+    observation_hz: float = 30.0
 
 
 @RobotConfig.register_subclass("lekiwi_client")
@@ -94,6 +97,9 @@ class LeKiwiHostConfig:
 class LeKiwiClientConfig(RobotConfig):
     # Network Configuration
     remote_ip: str
+    # ACT-only interface: six arm features; keyboard base remains a separate physical command.
+    arm_only: bool = False
+
     port_zmq_cmd: int = 5555
     port_zmq_observations: int = 5556
 
@@ -107,8 +113,8 @@ class LeKiwiClientConfig(RobotConfig):
             "rotate_left": "z",
             "rotate_right": "x",
             # Speed control
-            "speed_up": "r",
-            "speed_down": "f",
+            "speed_up": "+",
+            "speed_down": "-",
             # quit teleop
             "quit": "q",
         }
@@ -119,3 +125,5 @@ class LeKiwiClientConfig(RobotConfig):
 
     polling_timeout_ms: int = 15
     connect_timeout_s: int = 5
+    # Maximum age of the last complete state/camera packet served from the cache.
+    observation_timeout_s: float = 0.5

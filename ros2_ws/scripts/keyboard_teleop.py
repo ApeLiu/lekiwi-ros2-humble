@@ -72,13 +72,20 @@ ARM_MARGIN = math.radians(2.0)
 FEEDBACK_TIMEOUT = 0.5
 # 桥接层对速度的上限（BridgeNode 的 max_linear、max_angular_deg）。
 MAX_BASE_SPEED, MAX_TURN_SPEED = 0.3, math.pi / 2
+MAX_ARM_SPEED_DEG = 300.0
 WARNING_COLOR = "color: rgb(200, 40, 40);"
 
 
-def read_arm_limits():
-    """从整车标定文件读每个臂关节相对中位的半程，再留 2° 余量。单位弧度。"""
+def runtime_config_path(config_path=None):
+    """显式选项优先，其次 RUNTIME_CONFIG，最后使用当前项目的默认配置。"""
     workspace = Path(__file__).resolve().parents[1]
-    cfg = json.loads((workspace / "config" / "runtime.json").read_text())
+    selected = config_path or os.environ.get("RUNTIME_CONFIG") or workspace / "config" / "runtime.json"
+    return Path(selected).expanduser().resolve()
+
+
+def read_arm_limits(config_path=None):
+    """从选中机器人的标定文件读臂关节半程，再留 2° 余量。单位弧度。"""
+    cfg = json.loads(runtime_config_path(config_path).read_text())
     cache = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")).expanduser()
     hf_home = Path(os.environ.get("HF_HOME", cache / "huggingface")).expanduser()
     lerobot_home = Path(os.environ.get("HF_LEROBOT_HOME", hf_home / "lerobot")).expanduser()
@@ -226,7 +233,8 @@ class KeyboardTeleop(Node):
                     held_gripper = position
             else:
                 position = self.positions.get(name, math.nan)
-                if abs(position) <= self.limits[name] + ARM_MARGIN:
+                # Cancelling an old lead is required even during recovery from outside the UI range.
+                if math.isfinite(position):
                     held_positions[name] = position
         self.sent.update(held_positions)
         if held_gripper is not None:
@@ -424,11 +432,20 @@ class ControlWindow(QWidget):
             label.setStyleSheet(WARNING_COLOR if "已超出范围" in text or "没有反馈" in text else "")
 
 
+def arm_speed_degrees(value):
+    speed = float(value)
+    if not math.isfinite(speed) or not 0 < speed <= MAX_ARM_SPEED_DEG:
+        raise argparse.ArgumentTypeError(f"--arm-speed 必须大于 0 且不超过 {MAX_ARM_SPEED_DEG:g} 度/秒")
+    return speed
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--config", help="与主控相同的运行配置；默认使用 RUNTIME_CONFIG 或当前项目 config/runtime.json")
     parser.add_argument("--base-speed", type=float, default=0.05, help="底盘平移速度，米/秒（仿真默认 0.07，上限 0.3）")
     parser.add_argument("--turn-speed", type=float, default=0.2, help="转向角速度，弧度/秒（仿真默认 0.45，上限 1.57）")
-    parser.add_argument("--arm-speed", type=float, default=30.0, help="从臂按住时的移动速度，度/秒（上限 90）")
+    parser.add_argument("--arm-speed", type=arm_speed_degrees, default=30.0,
+                        help=f"从臂按住时的移动速度，度/秒（上限 {MAX_ARM_SPEED_DEG:g}）")
     parser.add_argument("--invert", default="", help="方向要反过来听的关节，用逗号分隔，例如 shoulder_pan,wrist_roll")
     parser.add_argument(
         "--no-servo-speed-limit",
@@ -440,18 +457,17 @@ def main():
         parser.error(f"--base-speed 必须在 0 到 {MAX_BASE_SPEED} 之间")
     if not (math.isfinite(args.turn_speed) and 0 < args.turn_speed <= MAX_TURN_SPEED):
         parser.error(f"--turn-speed 必须在 0 到 {MAX_TURN_SPEED:.2f} 之间")
-    if not (math.isfinite(args.arm_speed) and 0 < args.arm_speed <= 300.0):
-        parser.error("--arm-speed 必须在 0 到 90 之间")
     invert = frozenset(name.strip() for name in args.invert.split(",") if name.strip())
     if invert - ARM_KEYS.keys():
         parser.error("--invert 里只能填：" + ", ".join(ARM_KEYS))
 
+    config_path = runtime_config_path(args.config)
+    try:
+        limits = read_arm_limits(config_path)
+    except (OSError, KeyError, TypeError, ValueError) as error:
+        raise SystemExit(f"无法读取实测关节范围（配置 {config_path}）：{error}。请检查配置及对应机器人的标定。") from error
     if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
         raise SystemExit("请在 Ubuntu 图形桌面的终端里运行。")
-    try:
-        limits = read_arm_limits()
-    except (OSError, KeyError, ValueError) as error:
-        raise SystemExit(f"无法读取实测关节范围：{error}。整车要先标定。") from error
 
     app = QApplication([sys.argv[0]])
     rclpy.init()

@@ -7,16 +7,23 @@ import signal
 import subprocess
 import time
 
+from .runtime_paths import runtime_workspace
+
 
 class TaskManager:
     def __init__(self, python, runner, config, log_dir, record_ports=(5565, 5566), policy_ports=(5575, 5576)):
-        self.python, self.runner, self.config = python, runner, config
+        # Capture invocation paths before the child changes to the ROS workspace.
+        # abspath keeps a virtualenv interpreter symlink inside its environment.
+        self.python = os.path.abspath(os.path.expanduser(python)) if python else python
+        self.runner = os.path.abspath(os.path.expanduser(runner)) if runner else runner
+        self.config = os.path.abspath(os.path.expanduser(config))
         # Empty python/runner/log_dir means: resolve from the runtime config in start().
-        self.log_dir = Path(log_dir) if log_dir else None
+        self.log_dir = Path(os.path.abspath(os.path.expanduser(log_dir))) if log_dir else None
         self.ports = {"follow": record_ports, "record": record_ports, "policy": policy_ports}
         self.proc = None
         self.mode, self.stopping_at, self.log, self.log_path = None, None, None, None
         self.last_exit = None
+        self._ready = False
 
     def start(self, mode):
         self.finished()
@@ -32,18 +39,25 @@ class TaskManager:
                 raise ValueError(
                     "Configure an existing local pretrained_model directory before policy execution"
                 )
-            # Machine-specific paths resolve from the runtime config: explicit ROS parameters
-            # win, then runtime.json keys, then locations derived from the config file itself
-            # (config lives at <workspace>/config/runtime.json, sources at <workspace>/runtime).
-            config_path = Path(self.config).resolve()
-            workspace = config_path.parent.parent
+            # Executables and cwd belong to the checkout, independently of profile location.
+            # Explicit ROS paths win, followed by runtime configuration overrides.
+            requested_runner = self.runner or cfg.get("task_runner")
+            try:
+                workspace = runtime_workspace(__file__)
+            except ValueError:
+                if not requested_runner:
+                    raise
+                workspace = Path(os.path.abspath(os.path.expanduser(requested_runner))).parent
             python = self.python or cfg.get("task_python") or ""
-            runner = self.runner or cfg.get("task_runner") or str(workspace / "runtime" / "task_runner.py")
+            python = os.path.abspath(os.path.expanduser(python)) if python else python
+            runner = requested_runner or str(workspace / "runtime" / "task_runner.py")
+            runner = os.path.abspath(os.path.expanduser(runner))
             log_dir = (
                 self.log_dir
                 if self.log_dir is not None
                 else Path(cfg.get("task_log_dir") or str(workspace.parent / "logs" / "tasks"))
             )
+            log_dir = Path(os.path.abspath(os.path.expanduser(log_dir)))
             if not Path(python).is_file() or not Path(runner).is_file():
                 raise ValueError("Python3.12 environment or task runner is missing")
         except (OSError, json.JSONDecodeError, TypeError) as exc:
@@ -72,13 +86,14 @@ class TaskManager:
                 stdout=self.log,
                 stderr=subprocess.STDOUT,
                 start_new_session=True,
-                cwd=str(Path(self.config).parent.parent),
+                cwd=str(workspace),
             )
         except OSError as exc:
             self.log.close()
             self.log = None
             raise ValueError("Could not start task: " + str(exc)) from exc
         self.mode, self.stopping_at, self.last_exit = mode, None, None
+        self._ready = False
 
     def stop(self):
         if self.proc is None or self.proc.poll() is not None or self.stopping_at is not None:
@@ -110,12 +125,22 @@ class TaskManager:
         return True
 
     def status(self):
+        alive = self.proc is not None and self.proc.poll() is None
+        if alive and self.mode == "follow" and not self._ready and self.log_path is not None:
+            try:
+                # Bounded read; the worker flushes this marker only after devices connect and the first direct target is sent.
+                with self.log_path.open("rb") as stream:
+                    stream.seek(max(0, self.log_path.stat().st_size - 65536))
+                    self._ready = any(line.startswith(b"Follow ready:") for line in stream.read().splitlines())
+            except OSError:
+                pass
         return dict(
             mode=self.mode,
             pid=self.proc.pid if self.proc is not None else None,
             stopping=self.stopping_at is not None,
             last_exit=self.last_exit,
             log=str(self.log_path) if self.log_path is not None else None,
+            ready=alive and self.mode == "follow" and self._ready and self.stopping_at is None,
         )
 
     def close(self):

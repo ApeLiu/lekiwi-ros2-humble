@@ -1,5 +1,15 @@
 # LeKiwi ROS2 Humble 封装
 
+[失联保持、启动反馈和推理停止修复](../docs/remaining-runtime-fixes-2026-12-12.md)
+
+[采集顺序与按键：先保存，再复位](../docs/record-save-reset-2026-12-12.md)
+
+[录制就绪、调速与配置选择修复](../docs/record-readiness-fixes-2026-12-12.md)
+
+[本轮六项审查修复](../docs/audit-fixes-2026-12-12.md)
+
+本版采集和 ACT 的 `observation.state`、`action` 均为 6 维机械臂/夹爪位置，另保存当前配置的相机图像。底盘由键盘独立控制，三轴速度不进入数据或模型输入输出。旧 9 维数据与模型不自动转换，新采集请选择新的 `dataset_root` 并训练 6 维模型。
+
 位置：`/home/liushixun/Projects/lekiwi-ros2-humble/ros2_ws`。原始源码保留在 `/home/liushixun/Projects/lekiwi-ros2-humble/lerobot-lekiwi-act`，本工作空间新增 ROS2 接口、Python3.12 任务入口和启动脚本，不改 ACT 算法。
 
 ## 两个环境如何运行
@@ -60,14 +70,16 @@ ros2 topic pub --rate 10 /cmd_vel geometry_msgs/msg/Twist \
 | O / L | 腕拧转 |
 | P / ; | 夹爪 |
 
-按住才动，松开就停。终端只知道键被按下、不知道何时松开，所以按键由一个小窗口接收，窗口要先点一下拿到焦点；焦点离开窗口（或主控掉线、急停）时底盘立即停。从臂按住时以固定速度连续移动：目标每 25 毫秒前进一小步，并且始终领先实测位置不超过 6°，所以舵机跟不上或被挡住时目标不会跑远，松开后最多再走完剩下的 6° 就停。目标不超出整车标定范围（留 2° 余量），所以要先完成整车标定；实测位置已经在范围外的关节只能往回走，窗口里会标红提示。Esc、Q 或 Ctrl+C 退出。
+按住才动，松开时取消尚未到达的目标。终端只知道键被按下、不知道何时松开，所以按键由一个小窗口接收，窗口要先点一下拿到焦点；焦点离开窗口时会发送停车及关节保持指令。从臂默认按 30°/s 请求舵机限速，目标领先量按速度计算，限制在 4–10°，默认 6°；未启用舵机限速时目标按时间递增、领先量不超过 6°。松键后以新鲜实测位置替换旧目标，实际停止仍受通信和电机响应影响。主动移动目标保留标定范围的 2° 余量；超范围时只能往回走，松键仍会取消残余目标。主控断线或急停时由桥接层和 host 的看门狗停车。Esc、Q 或 Ctrl+C 退出。
 
 ```bash
 source /home/liushixun/Projects/lekiwi-ros2-humble/ros2_ws/scripts/client-env.sh mock   # 或 real，和启动主控的终端在同一个域
 python /home/liushixun/Projects/lekiwi-ros2-humble/ros2_ws/scripts/keyboard_teleop.py
 ```
 
-默认底盘 0.05 米/秒、转向 0.2 弧度/秒、从臂 30 度/秒。`--base-speed 0.07 --turn-speed 0.45` 是仿真的默认速度，`--arm-speed` 调从臂速度。实车上某个关节的方向和仿真相反时，用 `--invert shoulder_pan,wrist_roll` 这样的参数把它反过来。
+主控若用 `start.sh real /实际路径/experiment.json` 启动，键盘窗口也加 `--config /实际路径/experiment.json`，以读取同一 `robot_id` 的标定限位。也可设置 `RUNTIME_CONFIG`；显式 `--config` 优先，未指定则沿用项目默认配置。
+
+默认底盘 0.05 米/秒、转向 0.2 弧度/秒、从臂 30 度/秒。`--base-speed 0.07 --turn-speed 0.45` 是仿真的默认速度，`--arm-speed` 调从臂速度，合法范围为大于 0 且不超过 **300°/s**，例如 `--arm-speed 120`。这是请求的速度上限，实际速度由舵机和负载决定。实车上某个关节的方向和仿真相反时，用 `--invert shoulder_pan,wrist_roll` 这样的参数把它反过来。
 
 ## 接真实硬件
 
@@ -103,9 +115,9 @@ bash /home/liushixun/Projects/lekiwi-ros2-humble/ros2_ws/scripts/install-udev-ru
 bash /home/liushixun/Projects/lekiwi-ros2-humble/ros2_ws/scripts/start.sh real
 ```
 
-这条命令会连接真实硬件。主控运行时长默认一小时，指令看门狗保留官方 0.5 秒超时。夹爪保持原始 0～100 标定值；机械臂旋转关节统一使用角度配置，ROS2 侧转换为弧度。`max_relative_target_degrees`（在 `runtime.json` 中配置，跟随调试时为 30 度，肩摆重定零后为 180 度）限制每次机械臂目标与当前位置的差值，不代替按实际安装设置关节范围。
+这条命令会连接真实硬件。主控运行时长默认一小时，host 看门狗上限默认 0.5 秒，本封装控制包的有效期最长 0.3 秒，以更早期限为准；到期停车并保持机械臂当前实测姿态。夹爪保持原始 0～100 标定值；机械臂旋转关节统一使用角度配置，ROS2 侧转换为弧度。`max_relative_target_degrees`（在 `runtime.json` 中配置，跟随调试时为 30 度，肩摆重定零后为 180 度）限制每次机械臂目标与当前位置的差值，不代替按实际安装设置关节范围。
 
-`camera_roles` 同时决定 host 连接哪些相机、以及桥接层期望的相机列表（`expected_cameras`），两边读同一份配置、必须一致。某路相机临时读不出帧时，可设为 `["wrist"]`（或 `["front"]`）只挂一路，或设为 `[]` 完全不挂相机（纯控制模式）；host 会只发送状态帧，桥接层照常发布关节/夹爪/速度。跟随和键盘底盘本身不需要相机，只有采集数据集才需要双相机。恢复双相机时改回 `["front", "wrist"]`，并先修好对应相机。
+`camera_roles` 同时决定 host、桥接层、采集与推理的相机列表。默认 `["front", "wrist"]`；也支持 `["wrist"]`、`["front"]` 或 `[]` 纯控制模式。相机采用实机使用的 YUYV，front 默认旋转后 640×480、wrist 默认旋转后 480×640；名称、尺寸和旋转从同一配置读取。推理前会核对模型需要的相机名称和形状，以及状态/动作维度；切换相机数量后要使用对应配置训练的模型。一键工作台面向双相机，单/无相机使用手动启动流程。
 
 ## 从臂夹爪限扭和接触检测
 
@@ -161,7 +173,9 @@ ros2 topic pub --once /lekiwi/gripper/command std_msgs/msg/Float64 '{data: 0.0}'
 ros2 service call /lekiwi/estop std_srvs/srv/SetBool '{data: true}'
 ```
 
-急停锁定后会拒绝控制指令并请求停止受管理任务。释放急停不会自动恢复运动。服务只在桥接层生效；主控进程失联时由官方看门狗停止底盘。没有发布虚构的 `/odom`、地图、TF 或相机内参；这份封装不包含导航或 MoveIt。
+急停锁定后会拒绝控制指令并请求停止受管理任务。即使观测过期也发送底盘零速，不使用旧机械臂位置产生目标；收到新鲜反馈后锁存关节保持位置，急停状态继续保留。释放急停不会自动恢复运动。
+
+host 在串口连接后、相机预热前确认轮子目标速度为零，并在使能力矩前再次确认。停车使用逐轮写入和回读，有限次重试后仍失败会报错并阻止后续运动；空闲看门狗每 0.25 秒继续确认零速。退出时如停车确认失败，会尝试关闭轮子力矩再等待图像线程清理。回读确认的是舵机目标寄存器为零，实际停止距离仍需真机测量。没有发布虚构的 `/odom`、地图、TF 或相机内参；这份封装不包含导航或 MoveIt。
 
 ## 主臂持续跟随
 
@@ -172,11 +186,15 @@ ros2 service call /lekiwi/start_follow std_srvs/srv/Trigger '{}'
 ros2 service call /lekiwi/stop_follow std_srvs/srv/Trigger '{}'
 ```
 
-第一条开始跟随，第二条在操作结束时退出跟随。启动后从臂以有限速度（`runtime.json` 的 `follow_catchup_speed`，默认 60°/s，夹爪按 0~100 开度计）从当前姿势自动追上主臂，日志先打印 `Follow catch-up from` 列出各关节起点，追上后打印 `Follow ready` 并直通跟随（主臂读数直接下发，不再逐周期等观测包）。注意：追赶阶段从臂会自己动，启动前确认从臂行程范围内没有障碍物、线缆。`follow_keyboard_base` 为 `false` 时此模式只驱动从臂、底盘保持静止；为 `true` 时键盘同时控制底盘——桥接层会放行底盘速度，仍受 0.3 m/s / 90°/s 限幅和 0.3 s 命令看门狗保护，跟随进程停止发命令后底盘自动归零。host 侧目标钳位由 `runtime.json` 的 `max_relative_target_degrees` 控制（肩摆重定零后为 180°）。**直通阶段不再给舵机加全局速度帽**：`runtime.json` 的 `follow_arm_speed` 默认 `0`，即解除 `Goal_Speed` 限速，各关节按自身最大速度追主臂；该值由 launch 传给桥接层参数 `follow_arm_speed` 再交给 `core.Controller`。之前固定 60°/s 会让带整条手臂、行程又长的肩抬（ID 2）明显滞后；若觉得动作太猛，把 `follow_arm_speed` 设成 120~200°/s 可重新限速。启动追赶阶段仍受 `follow_catchup_speed` 的每周期步长限制，不会突然甩动，但解除限速后实车测试仍建议先从小幅动作开始。持续到手动停止、急停或通信中断。测试跟随不创建数据集。启动服务返回的日志路径可用 `tail -f` 查看。
+第一条开始跟随，第二条在操作结束时退出跟随。主臂、客户端和键盘连接完成、取得一份有效的新鲜从臂反馈后，从**第一帧**开始直接发送主臂的完整关节目标（加上已配置的关节零位补偿），默认 60 Hz。没有启动缓慢追赶、插值或到位等待，后续也不逐周期等待图像/从臂观测。首帧成功发送后打印 `Follow ready`；这个标志表示连接和指令发送就绪，不表示两臂物理姿态已经一致。
+
+`follow_arm_speed` 默认 `0`，不额外施加舵机速度上限；可以设为 `300` 等正值请求限速。直接跟随时首个目标可能与从臂当前位置相差较大，启动前尽量让两臂姿态接近。host 仍保留实际标定范围、`max_relative_target_degrees`、夹爪保护和超时停车。
+
+`follow_keyboard_base` 为 `false` 时底盘保持零速；为 `true` 时键盘同时控制底盘，仍受 0.3 m/s、90°/s 和 0.3 s 命令看门狗约束。任务持续到手动停止、急停或通信中断；测试跟随不创建数据集，启动服务返回的日志路径可用 `tail -f` 查看。
 
 主从臂某个关节的机械零位固定不一致时，可用 `runtime.json` 的 `follow_joint_offsets_degrees` 做单关节补偿，键是完整的从臂动作名，正值表示增大从臂目标角度。例如 `"arm_shoulder_pan.pos": 10.0` 表示肩摆目标增加 10°。先停掉跟随再修改，重新启动跟随才生效；首次标定方向时只用 ±10° 小步测试，确认后再设为实测偏差，避免反向补偿造成大角度误动。该配置只影响主臂跟随，不改舵机标定，也不影响键盘遥操和数据采集。
 
-需要同时用键盘控制底盘时，把 `follow_keyboard_base` 设为 `true` 再启动跟随，不要另开独立键盘遥操窗口。主臂继续控制从臂；按住 W/S 前进/后退、A/D 左/右横移、Z/X 左/右旋转，松开即零速。轻点 R/F 升/降速度档，三档分别为 0.1/0.2/0.3 m/s 和 30/60/90°/s，默认最低档。按 Q 会先发送底盘零速再退出跟随。该功能使用 pynput 全局键盘监听，需要可用的 X11 桌面会话；Wayland 或无桌面环境会明确报错而不是假装已启用。
+需要同时用键盘控制底盘时，把 `follow_keyboard_base` 设为 `true` 再启动跟随，不要另开独立键盘遥操窗口。主臂继续控制从臂；按住 W/S 前进/后退、A/D 左/右横移、Z/X 左/右旋转，松开即零速。轻点 +（或 =）/- 升/降速度档，每次按下只切换一档，三档分别为 0.1/0.2/0.3 m/s 和 30/60/90°/s，默认最低档。按 Q 会先发送底盘零速再退出跟随。该功能使用 pynput 全局键盘监听，需要可用的 X11 桌面会话；Wayland 或无桌面环境会明确报错而不是假装已启用。
 
 本机 `runtime.json` 的 `keyboard_invert_strafe` 校正工作台和录制时 `A/D` 的横移方向。修改后重新启动跟随或录制任务即可生效。
 
@@ -200,6 +218,34 @@ python ros2_ws/scripts/recenter_shoulder_pan.py --apply
 
 脚本会备份并更新从臂标定文件、EEPROM 和 `runtime.json`：把当前对齐姿态设为肩摆 0°，量程改为 0–4095（约 ±180°），移除 `-90°` 软件补偿，并把 `max_relative_target_degrees` 提高到 180°，避免 host 每秒步钳位造成 ID 2/4 跟随迟缓。完成后重启 `start.sh real`，再启动跟随。写入过程中肩摆力矩保持关闭，不会自己转动；**确认线缆不会绕圈**后再测试整圈范围。
 
+## 低延迟主从跟随参数
+
+更新代码后，在机器人 Linux 电脑的项目根目录确认 LeRobot 环境加载的是本目录源码，再构建桥接：
+
+```bash
+conda activate lekiwi_act
+python -m pip install -e ./lerobot-lekiwi-act --no-deps
+python -c 'import lerobot; print(lerobot.__file__)'  # 应指向本项目下的 lerobot-lekiwi-act/src
+conda deactivate
+bash ros2_ws/scripts/build.sh
+bash ros2_ws/scripts/teleop_workbench.sh
+```
+
+在 `config/runtime.json` 修改以下字段，再重启实机主控和跟随。相机/数据集帧率与控制频率分开：
+
+| 字段 | 默认值 | 含义 |
+|---|---|---|
+| `control_hz` | `60` | host 串口控制与桥接转发的目标频率 |
+| `follow_hz` | `60` | 独立跟随及采集时主臂采样和目标发送频率，必须不低于 `fps` |
+| `observation_hz` | `30` | 状态/图像观测发送频率；保持不高于控制频率 |
+| `fps` | `30` | 相机和录制数据集帧率；训练/推理保持与采集时间尺度一致 |
+| `follow_arm_speed` | `0` | 正常跟随时额外舵机速度上限；`0` 不额外限速，设 `300` 表示请求上限 300°/s |
+| `observation_timeout_s` | `0.5` | 客户端完整观测及桥接层反馈的超时秒数；缺失或损坏的已配置相机帧不能刷新有效时间 |
+
+设备连接和初始反馈检查完成后，首帧直接发送最新主臂目标，不额外插值、不等待从臂追到相同姿态。`Follow ready` 在首帧目标成功发送后出现。JPEG 编码从串口控制循环移出；桥接层先处理控制，再按订阅需要解码原图。队列优先保留最新值，避免旧指令积压。
+
+跟随日志会报告实际循环频率及超时情况，用它判断机器人电脑是否达到配置值。60 Hz 是调度目标，不能保证物理零延迟；如果实测明显低于目标，先检查日志中的串口重试、CPU/USB 负载和舵机负载，再调整频率。单独提高 `fps` 会增加相机和采集负担。
+
 ## 一键工作台：遥操 + 键盘底盘 + 双相机画面
 
 三件事可以同时跑：主臂控制从臂、键盘控制底盘、一个窗口显示前视与腕部画面。链路是
@@ -216,10 +262,12 @@ bash ros2_ws/scripts/teleop_workbench.sh
 
 脚本依次完成：检查四个固定设备名与配置 → 只读核对主臂标定 → 恢复从臂标定到舵机 EEPROM
 → **双相机出帧自检** → 后台启动 `start.sh real` → 等 `Bridge ready` 后**重试** `/lekiwi/start_follow`
-直到 host 观测新鲜 → 打开双画面窗口。按 `Ctrl+C` 会依次停止跟随、画面窗口和实机链路。
+直到 host 观测新鲜 → 等待存活的跟随任务报告 `Follow ready`、主臂和键盘连接完成且首帧目标已发送 → 打开双画面窗口。按 `Ctrl+C` 会依次停止跟随、画面窗口和实机链路。
 日志在 `logs/workbench/`。
 
 主臂标定与舵机存储不一致时，工作台会停止在标定检查，详情见 `logs/workbench/leader-calibration.log`。确认主臂装配未变、原标定文件有效后，在 `lekiwi_act` 环境执行 `lerobot-calibrate --teleop.type=so101_leader --teleop.port=/dev/lekiwi_leader --teleop.id=so101_leader`，提示时直接回车复用文件。恢复前先停止占用主臂串口的跟随或录制任务。
+
+`check_calibration.py --restore` 会先把所选电机的真实 EEPROM 保存为标定文件旁的 `.eeprom-before-restore-日期时间.json`，再关闭力矩并写入。写入中断、回读不一致或 Ctrl+C 会尝试逐个回滚并复核，结束后保持力矩关闭；通信失败无法完成回滚时会明确列出失败电机并保留备份。默认不带 `--restore` 的检查仍只读。强制杀进程或断电无法执行软件回滚。
 
 **为什么需要重试**：`Bridge ready` 只表示桥接节点起来了，此时 host 还在连接两路相机
 （每路 warmup 最长 5 秒），尚未发送观测；`/lekiwi/start_follow` 会返回
@@ -291,7 +339,35 @@ ros2 service call /lekiwi/start_recording std_srvs/srv/Trigger '{}'
 ros2 service call /lekiwi/stop_recording std_srvs/srv/Trigger '{}'
 ```
 
-采集进程使用 SO101 主臂控制机械臂、键盘控制底盘；需要本机可用的桌面键盘会话。通过纯 SSH 启动时，可能还需要按实际桌面会话配置 DISPLAY/XAUTHORITY。数据只保存到本地，不自动上传。中途停止会保存当前已经采集的部分 episode。停止请求立即切回 ROS/零速，后台进程可能还需时间编码和 finalize；等待状态显示任务退出，再开始新任务。
+采集进程使用 SO101 主臂控制机械臂、键盘控制底盘。底盘连续按键需要可用的 X11 键盘会话；无可用监听时底盘发送零速，机械臂仍可采集。后台任务在无桌面、无交互终端时按定时参数运行，可用停止服务结束。数据只保存到本地，不自动上传。中途停止会保存当前时序有效的部分 episode；主动按 R 丢弃或采样时序无效的片段不保存。停止服务立即切回 ROS/零速，后台可能还需编码和 finalize；等待状态显示任务退出，再开始新任务。
+
+采集控制与数据保存已分开调度：同一线程按 `follow_hz`（默认 60 Hz）读取主臂、发送完整目标，按 `fps`（默认 30 FPS）取得观测并写入图像/动作样本；复位期间继续控制但不保存。每个保存时刻都读取观测并与该时刻的主臂动作配对，期间按需检查流的新鲜度。日志 `Recording cadence` 分别列出指令和样本的实际频率；硬件或编码导致遗漏整帧时间槽时，会清空当前条并报错结束，不补写旧帧；已保存的其他条保留，检查日志后重采。
+
+采集中来源冻结、漏采样或超时导致时序无效时，当前条会丢弃；复位报错时，上一条已保存的数据保留。推理将观测丢失或已配置相机损坏记录为硬件观测故障，退出时不再发起回位运动。桥接层停止当前任务并返回 ROS 控制，恢复数据流不会自动恢复旧任务，需要重新调用启动服务。超时以内允许使用最近一份完整数据度过短暂的包间隔。
+
+| 采集时的按键 | 作用 |
+|---|---|
+| N / 右箭头 | 结束当前录制，先保存再复位；复位时按则跳过剩余复位时间 |
+| R / 左箭头 | 丢弃尚未保存的当前片段，复位后重录；复位期间忽略 R，不撤销已保存条目 |
+| Q / Esc | 保存当前有效片段并结束；如果该片段已主动标为丢弃，则不保存 |
+| +（或 =）/ - | 底盘升/降速度档，不占用 R 重录键 |
+| W/S、A/D、Z/X | 底盘前后、横移、旋转，松开停车 |
+
+键盘为全局监听时，在其他窗口输入这些字母也会触发操作。无可用监听时使用定时器和停止服务。
+
+采集参数均在 `config/runtime.json`：
+
+| 字段 | 当前默认值 | 含义 |
+|---|---|---|
+| `episodes` | `2` | 最多保存的有效条数；丢弃重录不占条数 |
+| `episode_time_s` | `30` | 每条录制的最长秒数 |
+| `reset_time_s` | `10` | 条目之间整理场景的秒数，不录入数据 |
+| `fps` | `30` | 每秒采样帧数，不是遥操控制频率 |
+| `task` | 待填写 | 实际任务描述，录制前必须修改占位内容 |
+| `dataset_repo_id` | `local/lekiwi_demo` | 数据集标识；训练脚本同步读取，不自动上传 |
+| `dataset_root` | 配置中的实机路径 | 本地保存目录；每次新采集换一个未存在的目录 |
+
+例如最多 10 条、每条 45 秒、复位 15 秒，改为 `episodes: 10`、`episode_time_s: 45`、`reset_time_s: 15`。已有数据目录不能直接覆盖；相对目录统一相对于项目根目录解析。
 
 训练无需占用机器人或 ROS2：
 
@@ -299,7 +375,27 @@ ros2 service call /lekiwi/stop_recording std_srvs/srv/Trigger '{}'
 bash /home/liushixun/Projects/lekiwi-ros2-humble/ros2_ws/scripts/train_act.sh
 ```
 
-脚本的默认数据路径取自 `runtime.json`，训练环境与输出目录（`outputs/lekiwi_act`）由脚本按工作空间位置解析。默认 ACT 视觉骨干首次训练可能下载 ImageNet 权重。恢复示例：
+脚本读取 `runtime.json` 的数据目录、数据集 ID 和训练 Python。默认输出目录为项目根目录的 `outputs/lekiwi_act`。参数在命令后覆盖，例如：
+
+```bash
+bash ros2_ws/scripts/train_act.sh \
+  --steps=50000 --batch_size=8 --save_freq=5000 \
+  --policy.optimizer_lr=0.00001 \
+  --output_dir=outputs/lekiwi_act_run2
+```
+
+| 训练参数 | 默认值 | 含义 |
+|---|---|---|
+| `--steps` | `100000` | 优化器更新次数，**不是完整遍历数据集的轮数** |
+| `--batch_size` | `8` | 每次更新采样的样本数；显存不足时减小 |
+| `--save_freq` | `20000` | 每隔多少训练步保存检查点，结束时也保存 |
+| `--policy.optimizer_lr` | `0.00001` | ACT 优化器学习率 |
+| `--policy.chunk_size` | `100` | 每次预测的动作序列长度 |
+| `--policy.n_action_steps` | `100` | 每次预测后执行多少步，不能大于 chunk_size |
+| `--policy.device` | `cuda` | 训练设备 |
+| `--env_eval_freq` | `0`（脚本指定） | 禁用训练期间仿真环境评估 |
+
+粗略遍历次数约等于 `steps × batch_size ÷ 可训练样本数`；动作序列采样、裁尾和数据划分会影响精确值。新实验使用新输出目录。默认 ACT 视觉骨干首次训练可能下载 ImageNet 权重。恢复训练示例：
 
 ```bash
 conda activate lekiwi_act
@@ -322,4 +418,8 @@ bash /home/liushixun/Projects/lekiwi-ros2-humble/ros2_ws/scripts/build.sh
 bash /home/liushixun/Projects/lekiwi-ros2-humble/ros2_ws/scripts/test.sh
 ```
 
-测试使用独立 ROS_DOMAIN_ID=91 和临时端口，不连接真实设备。图像/状态时间戳是主控观测到达桥接节点的时间，官方协议不提供硬件采集时间；目前没有相机标定和传感器时间同步。
+测试使用独立 ROS_DOMAIN_ID=91 和临时端口，不连接真实设备。消息时效检查使用 host 记录的源头采样时间；ROS 消息时间戳使用节点的 ROS 时钟。它们不等于相机硬件曝光时间，目前没有相机标定和传感器硬件时间同步。此次软件修复的本地验证范围和未验证部分见 [验证记录](../docs/verification-2026-12-12.md)。
+
+`test.sh` 分两轮执行：ROS/Qt/传输测试使用 ROS Python 3.10，LeRobot 与其他离线测试使用 `runtime.json` 的 `task_python`（Python ≥3.12）。两个环境都需要 pytest；不把 LeRobot/PyTorch 安装进 ROS 环境。可用 `TASK_PYTHON` 覆盖离线测试解释器，用 `RUNTIME_CONFIG` 指定配置文件。
+
+本次跨项目统一修复的行为、数据格式和配置兼容要求见 [统一修复说明](../docs/unified-repair-2026-12-12.md)。

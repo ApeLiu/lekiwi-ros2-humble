@@ -14,8 +14,7 @@ MAX_GOAL_SPEED = 1000.0
 # becomes a global Goal_Speed limit on EVERY arm joint; the shoulder lift (ID 2) carries
 # the whole arm and has a long travel, so a 60 deg/s cap reads as a sluggish joint that
 # visibly lags the leader. 0 lifts the cap and lets the servos run at their own speed;
-# the initial pose catch-up in task_runner.follow() still ramps in at
-# follow_catchup_speed, so startup stays soft. Override per machine with
+# targets are sent directly from the first cycle, without startup interpolation. Override with
 # follow_arm_speed in config/runtime.json (passed as the bridge parameter).
 FOLLOW_ARM_SPEED = 0.0
 
@@ -64,11 +63,13 @@ class Controller:
             raise ValueError(f"follow_arm_speed must be in [0,{MAX_GOAL_SPEED:g}]")
         self.command_timeout, self.observation_timeout = command_timeout, observation_timeout
         self.max_linear, self.max_angular_deg = max_linear, max_angular_deg
+        self.command_expires_at = float("-inf")
         self.mode, self.stopped = "ros", False
         self.state, self.observed_at = None, float("-inf")
         self.goals, self.velocity, self.commanded_at = {}, (0.0, 0.0, 0.0), float("-inf")
         self.goal_speed = 0.0
         self.armed = False
+        self._estop_hold_keys = ()
 
     def observe(self, state, now):
         checked = {k: finite(state[k]) for k in KEYS}
@@ -77,9 +78,11 @@ class Controller:
         first_or_reconnected = self.state is None or now - self.observed_at > self.observation_timeout
         self.state, self.observed_at = checked, now
         if first_or_reconnected:
-            self.goals.clear()
+            # A reconnect never restores a motion command. A latched stop may
+            # only rebuild its existing hold joints from this fresh snapshot.
+            self.goals = {k: checked[k] for k in self._estop_hold_keys} if self.stopped else {}
             self.goal_speed = 0.0
-            self.velocity, self.armed = (0.0, 0.0, 0.0), False
+            self.velocity, self.armed = (0.0, 0.0, 0.0), self.stopped
             self.commanded_at = float("-inf")
 
     def _ros_command(self, now):
@@ -99,6 +102,7 @@ class Controller:
         self._ros_command(now)
         velocity = self._limited(x, y, math.degrees(finite(angular_radians)))
         self.velocity, self.commanded_at, self.armed = velocity, now, True
+        self.command_expires_at = now + self.command_timeout
 
     def arm(self, names, positions, now, speed=0.0):
         """Joint goals in radians. `speed` (deg/s, 0 = the servos' own setting) caps how fast they are reached."""
@@ -135,16 +139,42 @@ class Controller:
         self.goals = {k: self.state[k] for k in self.goals} if self.state else {}
         self.armed = self.state is not None
 
-    def external(self, source, data, now):
+    def external(self, source, data, now, *, sampled_at=None, expires_at=None):
+        sampled_at = now if sampled_at is None else sampled_at
         if (
-            self.mode != source
+            not isinstance(sampled_at, (int, float))
+            or isinstance(sampled_at, bool)
+            or not math.isfinite(sampled_at)
+            or now - sampled_at < -1e-6
+            or now - sampled_at > self.command_timeout
+            or self.mode != source
             or self.stopped
             or self.state is None
             or now - self.observed_at > self.observation_timeout
         ):
             return False
+        expires_at = sampled_at + self.command_timeout if expires_at is None else expires_at
+        if (isinstance(expires_at, bool) or not isinstance(expires_at, (int, float))
+                or not math.isfinite(expires_at) or expires_at <= sampled_at or now > expires_at):
+            return False
+        expires_at = min(expires_at, sampled_at + self.command_timeout)
         try:
-            clean = {k: finite(data[k]) for k in KEYS}
+            if source == "policy" and isinstance(data, dict) and data.keys() == set(VELOCITY_KEYS):
+                if any(finite(value) != 0.0 for value in data.values()):
+                    return False
+                # A policy stop retires queued targets and carries no arm lease.
+                self.goals.clear()
+                self.velocity = (0.0, 0.0, 0.0)
+                self.commanded_at = self.command_expires_at = float("-inf")
+                self.armed = False
+                return True
+            if not isinstance(data, dict) or set(data) not in (set(POSITION_KEYS), set(KEYS)):
+                return False
+            # Official rollout homing interpolates only the six positions. Treat
+            # that exact action as stationary base; partial base actions stay invalid.
+            clean = {k: finite(value) for k, value in data.items()}
+            if len(clean) == len(POSITION_KEYS):
+                clean.update(dict.fromkeys(VELOCITY_KEYS, 0.0))
             if not 0 <= clean["arm_gripper.pos"] <= 100:
                 return False
             velocity = self._limited(*(clean[k] for k in VELOCITY_KEYS))
@@ -157,32 +187,54 @@ class Controller:
         # follow process stops publishing, action() returns zero velocity within 0.3 s.
         # A follow task without keyboard input sends all-zero velocities, so the base
         # remains stationary in that case.
-        self.velocity, self.commanded_at, self.armed = velocity, now, True
+        self.velocity, self.commanded_at, self.armed = velocity, sampled_at, True
+        self.command_expires_at = expires_at
         return True
 
     def follow_expired(self, now):
         return self.mode == "follow" and (
             now - self.observed_at > self.observation_timeout
-            or (math.isfinite(self.commanded_at) and now - self.commanded_at > self.command_timeout)
+            or (math.isfinite(self.commanded_at) and now > self.command_expires_at)
         )
 
     def estop(self, enabled, now):
         if enabled:
-            self.select("ros", now) if not self.stopped else None
+            if not self.stopped:
+                self._estop_hold_keys = tuple(self.goals)
+                fresh = self.state is not None and now - self.observed_at <= self.observation_timeout
+                self.goals = {k: self.state[k] for k in self._estop_hold_keys} if fresh else {}
+                self.mode, self.goal_speed = "ros", 0.0
+                self.velocity, self.commanded_at = (0.0, 0.0, 0.0), float("-inf")
+                self.armed = fresh
             self.stopped = True
         else:
             self.stopped = False
+            self._estop_hold_keys = ()
             self.select("ros", now)
             self.goals.clear()
             self.armed = False
 
     def action(self, now):
+        if self.stopped:
+            fresh = self.state is not None and now - self.observed_at <= self.observation_timeout
+            positions = self.goals if fresh else {}
+            # Base zero requires no state estimate; stale arm positions must
+            # never become new servo targets while the stop stays latched.
+            return positions | dict.fromkeys(VELOCITY_KEYS, 0.0)
         if self.state is None or now - self.observed_at > self.observation_timeout or not self.armed:
-            return None
-        positions = {k: self.state[k] for k in self.goals} if self.stopped else self.goals
+            # A base stop needs no position estimate; never replay stale arm goals.
+            return dict.fromkeys(VELOCITY_KEYS, 0.0)
+        if self.mode != "ros" and math.isfinite(self.commanded_at) and now > self.command_expires_at:
+            # A source lease covers its arm target as well as its base velocity.
+            # Park once at measured positions; never renew an unseen old target.
+            self.goals = {key: self.state[key] for key in self.goals}
+            self.velocity, self.commanded_at = (0.0, 0.0, 0.0), float("-inf")
+            self.command_expires_at = float("-inf")
+            self.goal_speed = 0.0
+        positions = self.goals
         velocity = (
             self.velocity
-            if not self.stopped and now - self.commanded_at <= self.command_timeout
+            if not self.stopped and now <= self.command_expires_at
             else (0.0, 0.0, 0.0)
         )
         action = positions | dict(zip(VELOCITY_KEYS, velocity))

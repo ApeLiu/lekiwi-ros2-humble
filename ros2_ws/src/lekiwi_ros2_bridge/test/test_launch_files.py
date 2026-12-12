@@ -21,12 +21,13 @@ def test_launch_descriptions_load_without_starting_processes(name):
     assert len(description.entities) >= 2
 
 
-def test_real_launch_accepts_only_the_cameras_used_by_the_profile(tmp_path, monkeypatch):
+@pytest.mark.parametrize("roles", [["wrist"], []])
+def test_real_launch_accepts_only_the_cameras_used_by_the_profile(tmp_path, monkeypatch, roles):
     from launch import LaunchContext
 
     setup = runpy.run_path(str(Path(__file__).parents[1] / "launch/real.launch.py"))["_launch_setup"]
     config = tmp_path / "config.json"
-    config.write_text(json.dumps({"camera_roles": ["wrist"]}))
+    config.write_text(json.dumps({"camera_roles": roles, "control_hz": 90}))
     monkeypatch.setenv("ROS_LOG_DIR", str(tmp_path / "logs"))
     context = LaunchContext()
     context.launch_configurations["config"] = str(config)
@@ -39,4 +40,5 @@ def test_real_launch_accepts_only_the_cameras_used_by_the_profile(tmp_path, monk
 
     monkeypatch.setitem(setup.__globals__, "Node", inspect_node)
     setup(context)
-    assert supplied["expected_cameras"] == ["wrist"]
+    assert json.loads(supplied["expected_cameras_json"].evaluate(context)) == roles
+    assert supplied["frequency"] == 90.0

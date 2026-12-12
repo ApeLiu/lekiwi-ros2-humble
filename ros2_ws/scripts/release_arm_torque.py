@@ -73,20 +73,34 @@ def main() -> int:
             return 0
 
     try:
-        bus.connect()
+        # A failed servo must not prevent releasing the other powered joints.
+        bus.connect(handshake=False)
     except Exception as exc:
         print(f"连不上舵机总线：{exc}\n（舵机要通电才应答；确认 start.sh real 已停止、串口没被占用。）",
               file=sys.stderr)
         return 1
     try:
-        # disable_torque 会逐个电机写入并确认，失败会抛 ConnectionError 并列出电机。
-        bus.disable_torque(num_retry=5)
+        released = []
+        failures = {}
+        for name in bus.motors:
+            try:
+                # Acknowledged per-motor writes; keep trying the remaining
+                # motors even if this one is disconnected or refuses release.
+                bus.disable_torque(name, num_retry=5)
+            except Exception as exc:
+                failures[name] = exc
+            else:
+                released.append(name)
+        if failures:
+            print(f"已确认释放 {len(released)}/{len(bus.motors)} 个电机的力矩。")
+            print("以下电机的力矩关闭未获确认，请保持支撑并检查接线/供电：", file=sys.stderr)
+            for name, exc in failures.items():
+                print(f"  {name}: {exc}", file=sys.stderr)
+            return 1
         print(f"已释放 {len(bus.motors)} 个电机的力矩（Torque_Enable=0）。现在可以手动掰动手臂。")
-    except Exception as exc:
-        print(f"释放力矩失败：{exc}", file=sys.stderr)
-        return 1
     finally:
-        # 力矩已显式关闭；这里不要再写一次，只关串口。
+        # Every selected motor was attempted explicitly. Only close the port;
+        # cleanup must not repeat torque writes or obscure partial results.
         bus.disconnect(disable_torque=False)
     return 0
 

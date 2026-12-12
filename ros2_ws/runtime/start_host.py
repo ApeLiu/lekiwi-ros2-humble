@@ -1,9 +1,10 @@
-"""Explicit real-hardware host entry point using the unmodified official LeKiwi host."""
+"""Explicit real-hardware host entry point using the vendored LeKiwi host."""
 
 import argparse
 import inspect
 import json
 import logging
+import math
 from pathlib import Path
 import signal
 
@@ -42,6 +43,19 @@ def camera_configs(cfg: dict) -> dict:
     return cameras
 
 
+def host_config(cfg):
+    """Serial control cadence is independent of dataset/camera FPS."""
+    from lerobot.robots.lekiwi.config_lekiwi import LeKiwiHostConfig
+
+    control_hz = float(cfg.get("control_hz", 60.0))
+    observation_hz = float(cfg.get("observation_hz", cfg["fps"]))
+    for name, value in (("control_hz", control_hz), ("observation_hz", observation_hz)):
+        if not math.isfinite(value) or value <= 0:
+            raise ValueError(f"{name} must be finite and positive")
+    return LeKiwiHostConfig(connection_time_s=cfg["host_duration_s"],
+                            max_loop_freq_hz=control_hz, observation_hz=observation_hz)
+
+
 def main():
     logging.basicConfig(level=logging.INFO)
     parser = argparse.ArgumentParser(description=__doc__)
@@ -51,7 +65,6 @@ def main():
     if not Path(cfg["robot_port"]).exists():
         raise SystemExit("Configure the actual robot_port in runtime.json; no device was opened.")
     from lerobot.robots.lekiwi import LeKiwi, LeKiwiConfig
-    from lerobot.robots.lekiwi.config_lekiwi import LeKiwiHostConfig
     from lerobot.robots.lekiwi.gripper import GripperConfig
     from lerobot.robots.lekiwi.lekiwi_host import LeKiwiServerConfig, main as run_host
 
@@ -69,7 +82,7 @@ def main():
         raise SystemExit(
             "Robot calibration is missing. Calibrate interactively with lerobot-calibrate first."
         )
-    host = LeKiwiHostConfig(connection_time_s=cfg["host_duration_s"], max_loop_freq_hz=cfg["fps"])
+    host = host_config(cfg)
 
     # Translate shutdown signals into one interrupt. Subsequent launch/workbench
     # signals must not interrupt the serial writes that release torque.

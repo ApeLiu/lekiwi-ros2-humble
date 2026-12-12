@@ -1,4 +1,4 @@
-"""Synthetic host with the exact upstream wire protocol. Contains no hardware imports.
+"""Synthetic host with the repository timestamped wire protocol. Contains no hardware imports.
 
 Like the real host and its servos: an arm joint runs to its goal at no more than the action's speed cap
 (`arm_goal_speed`, deg/s), and jumps to it when the action carries none.
@@ -10,7 +10,8 @@ import time
 import cv2
 import numpy as np
 import zmq
-from .core import GOAL_SPEED_KEY, POSITION_KEYS, VELOCITY_KEYS
+from .freshness import stamp, unpack_command
+from .core import finite, GOAL_SPEED_KEY, MAX_GOAL_SPEED, POSITION_KEYS, VELOCITY_KEYS
 
 
 def main():
@@ -35,16 +36,29 @@ def main():
     rgb[:, :, 0] = 180
     rgb[:, :160, 1] = 100
     jpeg = cv2.imencode(".jpg", rgb)[1].tobytes()
-    last_command = previous = time.monotonic()
+    command_deadline = previous = time.monotonic()
     try:
         while not stopped:
             while command.poll(0):
-                action = command.recv_json()
+                try:
+                    packet = command.recv_json()
+                    action, _ = unpack_command(packet, .5)
+                    if not set(VELOCITY_KEYS) <= set(action) or set(action) - (set(POSITION_KEYS + VELOCITY_KEYS) | {GOAL_SPEED_KEY}):
+                        raise ValueError("Invalid synthetic host action keys")
+                    action = {key: finite(value) for key, value in action.items()}
+                    if "arm_gripper.pos" in action and not 0 <= action["arm_gripper.pos"] <= 100:
+                        raise ValueError("Invalid gripper target")
+                    if not 0 <= action.get(GOAL_SPEED_KEY, 0.0) <= MAX_GOAL_SPEED:
+                        raise ValueError("Invalid arm goal speed")
+                except (ValueError, UnicodeError):
+                    command_deadline = float("-inf")
+                    state.update(dict.fromkeys(VELOCITY_KEYS, 0.0))
+                    continue
                 speed = action.get(GOAL_SPEED_KEY, 0.0)
                 goals.update({k: v for k, v in action.items() if k in POSITION_KEYS})
                 state.update({k: action[k] for k in VELOCITY_KEYS if k in action})
-                last_command = time.monotonic()
-            if time.monotonic() - last_command > 0.5:
+                command_deadline = packet["_lekiwi"]["expires_at"]
+            if time.monotonic() > command_deadline:
                 state.update({"x.vel": 0.0, "y.vel": 0.0, "theta.vel": 0.0})
             now = time.monotonic()
             for key in POSITION_KEYS[:-1]:  # the cap is for the arm joints; the gripper jumps to its goal
@@ -54,7 +68,7 @@ def main():
             previous = now
             try:
                 observation.send_multipart(
-                    [json.dumps(state | {"_cams": ["front", "wrist"]}).encode(), jpeg, jpeg], zmq.NOBLOCK
+                    [json.dumps(state | {"_cams": ["front", "wrist"], "_lekiwi": stamp()}).encode(), jpeg, jpeg], zmq.NOBLOCK
                 )
             except zmq.Again:
                 pass

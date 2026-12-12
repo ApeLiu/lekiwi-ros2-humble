@@ -36,7 +36,7 @@ usage() {
   -h, --help          显示本帮助
 
 操作键（follow 进程内）：主臂控制从臂；W/S 前后、A/D 横移、Z/X 旋转，
-R/F 调速，松开即停，Q 发零速并退出跟随（但工作台仍在，Ctrl+C 才全退出）。
++/- 调速（= 也可升档），松开即停，Q 发零速并退出跟随（但工作台仍在，Ctrl+C 才全退出）。
 EOF
 }
 
@@ -314,6 +314,13 @@ if [[ "$follow_ok" != 1 ]]; then
     die "start_follow 未成功，见上方诊断与 $HOST_LOG"
 fi
 
+# Service success only means Popen succeeded. Wait for the live worker's ready marker and fresh host.
+say 5/6 "等待主臂、键盘连接及首帧跟随目标发送"
+if ! python "$WS/scripts/wait_follow_ready.py" --timeout 90; then
+    tail -25 "$HOST_LOG"
+    die "跟随未真正就绪；检查 /lekiwi/status 中的任务日志，工作台正在收尾"
+fi
+
 # ---- 6. 打开双画面窗口 -----------------------------------------------------
 if [[ "$DO_VIEW" == 1 ]]; then
     say 6/6 "打开双相机画面窗口"
@@ -340,8 +347,8 @@ fi
 cat <<'EOF'
 
 全部就绪：
-  - 主臂  -> 从臂（自动追赶，日志出现 Follow ready 后动主臂）
-  - 键盘  -> 底盘：W/S 前后、A/D 横移、Z/X 旋转、R/F 调速、松开即停
+  - 主臂  -> 从臂（已确认 Follow ready，从首帧直接跟随）
+  - 键盘  -> 底盘：W/S 前后、A/D 横移、Z/X 旋转、+/- 调速、松开即停
   - 窗口  -> 前视 + 腕部双画面（每路显示实时帧率 / NO SIGNAL）
   - Q     -> 发零速并退出跟随；Ctrl+C -> 停止全部并收尾
 
